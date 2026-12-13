@@ -15,6 +15,55 @@
 
 import { FS, Utils } from '../lib';
 import type { LadderUpdate } from './ladders';
+// PokeGuys permanent ladder storage
+async function pokeGuysLadderRequest(
+    ladder: 'Singles' | 'Randoms',
+    action: 'load' | 'save',
+    data?: string
+): Promise<string | null> {
+    const url = process.env.POKEGUYS_API_URL;
+    const key = process.env.POKEGUYS_API_KEY;
+
+    if (!url || !key) {
+        throw new Error('PokeGuys API is not configured.');
+    }
+
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            key,
+            ladder,
+            action,
+            data,
+        }),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(30000),
+    });
+
+    if (!response.ok) {
+        throw new Error('PokeGuys storage request failed.');
+    }
+
+    const result = await response.json() as {
+        ok: boolean;
+        data?: string | null;
+    };
+
+    if (!result.ok) {
+        throw new Error('PokeGuys storage API rejected request.');
+    }
+
+    if (action === 'load' &&
+        result.data !== null &&
+        typeof result.data !== 'string') {
+        throw new Error('Invalid PokeGuys ladder data.');
+    }
+
+    return result.data ?? null;
+}
 
 // ladderCaches = {formatid: ladder OR Promise(ladder)}
 // Use Ladders(formatid).ladder to guarantee a Promise(ladder).
