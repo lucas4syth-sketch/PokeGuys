@@ -523,6 +523,7 @@ export class RoomBattle extends RoomGame<RoomBattlePlayer> {
 	readonly stream: Streams.ObjectReadWriteStream<string>;
 	override readonly timer: RoomBattleTimer;
 	started = false;
+	private readonly pokeGuysStartTime = Date.now();
 	active = false;
 	password = "";
 	replaySaved: boolean | 'auto' = false;
@@ -854,6 +855,82 @@ export class RoomBattle extends RoomGame<RoomBattlePlayer> {
 		} else if (winnerid === this.p2.id) {
 			p1score = 0;
 		}
+		// PokeGuys: Automatic battle history
+if (
+    this.format.includes('pokeguys') &&
+    !this.room.tour &&
+    !this.options.tour &&
+    this.challengeType !== 'tour' &&
+    this.p1 && this.p2
+) {
+    const battle = {
+        id: this.roomid,
+        eventId: crypto.randomUUID(),
+        date: new Date().toISOString(),
+        format: Dex.formats.get(this.format).name,
+        ranked: !!this.room.rated,
+        player1: this.p1.name,
+        player2: this.p2.name,
+        winner: winnerid === this.p1.id ? this.p1.name :
+            winnerid === this.p2.id ? this.p2.name : '',
+        loser: winnerid === this.p1.id ? this.p2.name :
+            winnerid === this.p2.id ? this.p1.name : '',
+        duration: Math.round(
+            (Date.now() - this.pokeGuysStartTime) / 1000
+        ),
+    };
+
+    void (async () => {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            try {
+                const url = process.env.POKEGUYS_API_URL;
+                const key = process.env.POKEGUYS_API_KEY;
+
+                if (!url || !key) {
+                    throw new Error('API not configured');
+                }
+
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        key,
+                        action: 'recordBattle',
+                        battle,
+                    }),
+                    redirect: 'follow',
+                    signal: AbortSignal.timeout(30000),
+                });
+
+                const result = await response.json() as {
+                    ok: boolean;
+                };
+
+                if (!response.ok || !result.ok) {
+                    throw new Error('Battle history save failed');
+                }
+
+                console.log('PokeGuys: Battle recorded');
+                return;
+
+            } catch (error) {
+                if (attempt === 3) {
+                    console.error(
+                        'PokeGuys: Battle history save failed',
+                        battle.id
+                    );
+                    return;
+                }
+
+                await new Promise(resolve =>
+                    setTimeout(resolve, 2000)
+                );
+            }
+        }
+    })();
+}
 		Chat.runHandlers('onBattleEnd', this, winnerid, this.players.map(p => p.id));
 		if (this.room.rated && !this.options.isBestOfSubBattle) {
 			void this.updateLadder(p1score, winnerid);
