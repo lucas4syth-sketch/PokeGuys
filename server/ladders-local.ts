@@ -179,7 +179,66 @@ if (sheetName) {
 	 * Called automatically by updateRating, so you don't need to manually
 	 * call this.
 	 */
+	private static readonly pokeGuysSaves = new Map<string, Promise<void>>();
 	async save() {
+		        // PokeGuys: Save ladder permanently
+        const sheetName =
+            this.formatid === 'gen4pokeguyssingles' ? 'Singles' :
+            this.formatid === 'gen4pokeguysrandoms' ? 'Randoms' :
+            null;
+
+        if (sheetName) {
+            const ladder = await this.getLadder();
+
+            const data =
+                'Elo\tUsername\tW\tL\tT\tLast update\r\n' +
+                ladder.map(row =>
+                    row.slice(1).join('\t')
+                ).join('\r\n') + '\r\n';
+
+            const previous =
+                LadderStore.pokeGuysSaves.get(this.formatid) ??
+                Promise.resolve();
+
+            const pending = previous.catch(() => {}).then(async () => {
+                for (let attempt = 1; attempt <= 3; attempt++) {
+                    try {
+                        await pokeGuysLadderRequest(
+                            sheetName, 'save', data
+                        );
+
+                        console.log(
+                            'PokeGuys: Saved ' + sheetName + ' ladder'
+                        );
+                        return;
+                    } catch (error) {
+                        if (attempt === 3) {
+                            console.error(
+                                'PokeGuys: Ladder save failed', sheetName
+                            );
+                            throw error;
+                        }
+
+                        await new Promise(resolve =>
+                            setTimeout(resolve, 2000)
+                        );
+                    }
+                }
+            });
+
+            LadderStore.pokeGuysSaves.set(this.formatid, pending);
+
+            try {
+                await pending;
+            } finally {
+                if (LadderStore.pokeGuysSaves.get(this.formatid) === pending) {
+                    LadderStore.pokeGuysSaves.delete(this.formatid);
+                }
+            }
+
+            return;
+        }
+
 		if (this.saving) return;
 		this.saving = true;
 		const ladder = await this.getLadder();
@@ -345,7 +404,7 @@ if (sheetName) {
 			if (p1) p1.mmrCache[formatid] = +p1newElo;
 			const p2 = Users.getExact(p2name);
 			if (p2) p2.mmrCache[formatid] = +p2newElo;
-			void this.save();
+			await this.save();
 
 			if (!room.battle) {
 				Monitor.warn(`room expired before ladder update was received`);
