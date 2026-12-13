@@ -109,8 +109,53 @@ export class LadderStore {
 			}
 			return (this.ladder = cachedLadder as LadderRow[]);
 		}
-		try {
-			const data = await FS('config/ladders/' + this.formatid + '.tsv').readIfExists();
+		try {// PokeGuys: Restore permanent ladder data
+const sheetName =
+    this.formatid === 'gen4pokeguyssingles' ? 'Singles' :
+    this.formatid === 'gen4pokeguysrandoms' ? 'Randoms' :
+    null;
+
+if (sheetName) {
+    const pending = (async (): Promise<LadderRow[]> => {
+        const data = await pokeGuysLadderRequest(sheetName, 'load');
+        const ladder: LadderRow[] = [];
+
+        for (const line of (data ?? '').split('\n').slice(1)) {
+            if (!line.trim()) continue;
+
+            const row = line.trim().split('\t');
+
+            ladder.push([
+                toID(row[1]),
+                Number(row[0]),
+                row[1],
+                Number(row[2]),
+                Number(row[3]),
+                Number(row[4]),
+                row[5]
+            ]);
+        }
+
+        console.log('PokeGuys: Loaded ' + sheetName + ' ladder');
+        return ladder;
+    })();
+
+    ladderCaches.set(this.formatid, pending);
+
+    try {
+        this.ladder = await pending;
+        ladderCaches.set(this.formatid, this.ladder);
+        return this.ladder;
+    } catch (error) {
+        ladderCaches.delete(this.formatid);
+        this.ladderPromise = null;
+        throw error;
+    }
+}
+
+			const data = await FS(
+    'config/ladders/' + this.formatid + '.tsv'
+).readIfExists();
 			const ladder: LadderRow[] = [];
 			for (const dataLine of data.split('\n').slice(1)) {
 				const line = dataLine.trim();
