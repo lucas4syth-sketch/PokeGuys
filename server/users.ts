@@ -640,6 +640,38 @@ export class User extends Chat.MessageContext {
 		}
 	}
 	async validateToken(token: string, name: string, userid: ID, connection: Connection) {
+		// PokeGuys private authentication
+if (token.startsWith('pokeguys:')) {
+    const crypto = require('node:crypto');
+
+    const hash = userid === 'lucasadmin1'
+        ? process.env.POKEGUYS_ADMIN_HASH
+        : undefined;
+
+    const proof = token.slice('pokeguys:'.length);
+
+    if (
+        hash &&
+        /^[a-f0-9]{64}$/i.test(hash) &&
+        /^[a-f0-9]{64}$/i.test(proof) &&
+        connection?.challenge
+    ) {
+        const expected = crypto
+            .createHmac('sha256', Buffer.from(hash, 'hex'))
+            .update(`${userid}:${connection.challenge}`)
+            .digest();
+
+        const received = Buffer.from(proof, 'hex');
+
+        if (crypto.timingSafeEqual(expected, received)) {
+            return '2';
+        }
+    }
+
+    this.send(`|nametaken|${name}|Invalid PokeGuys login.`);
+    return null;
+}
+// End PokeGuys private authentication
 		if (!token && Config.noguestsecurity) {
 			if (Users.isTrusted(userid)) {
 				this.send(`|nametaken|${name}|You need an authentication token to log in as a trusted user.`);
