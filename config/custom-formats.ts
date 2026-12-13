@@ -75,7 +75,7 @@ export const Formats: import('../sim/dex-formats').FormatList = [
         desc: "Official PokeGuys league. Bring 9, Pick 6.",
         mod: 'gen4',
         gameType: 'singles',
-        searchShow: false,
+        searchShow: true,
         challengeShow: true,
         tournamentShow: true,
 
@@ -220,7 +220,7 @@ export const Formats: import('../sim/dex-formats').FormatList = [
         mod: 'gen4',
         gameType: 'singles',
         team: 'random',
-        searchShow: false,
+        searchShow: true,
         challengeShow: true,
         tournamentShow: true,
 
@@ -238,7 +238,7 @@ export const Formats: import('../sim/dex-formats').FormatList = [
         desc: "Generation IV battles without competitive bans.",
         mod: 'gen4',
         gameType: 'singles',
-        searchShow: false,
+        searchShow: true,
         challengeShow: true,
         tournamentShow: true,
 
