@@ -645,7 +645,9 @@ if (token.startsWith('pokeguys:')) {
     const crypto = require('node:crypto');
 
     const hash = userid === 'lucasadmin1'
-        ? process.env.POKEGUYS_ADMIN_HASH
+    ? process.env.POKEGUYS_ADMIN_HASH
+    : userid === 'pokeguystest'
+        ? process.env.POKEGUYS_TEST_HASH
         : undefined;
 
     const proof = token.slice('pokeguys:'.length);
