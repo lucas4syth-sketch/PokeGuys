@@ -652,7 +652,9 @@ if (token.startsWith('pokeguys:')) {
     ? process.env.POKEGUYS_ADMIN_HASH
     : userid === 'pokeguystest'
         ? process.env.POKEGUYS_TEST_HASH
-        : undefined;
+        : userid === 'fatpiperider'
+            ? process.env.POKEGUYS_FATPIPERIDER_HASH
+            : undefined;
 
     const proof = token.slice('pokeguys:'.length);
 
