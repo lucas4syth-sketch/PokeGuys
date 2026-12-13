@@ -641,6 +641,10 @@ export class User extends Chat.MessageContext {
 	}
 	async validateToken(token: string, name: string, userid: ID, connection: Connection) {
 		// PokeGuys private authentication
+		if (!token.startsWith('pokeguys:')) {
+    this.send(`|nametaken|${name}|PokeGuys accounts only.`);
+    return null;
+}
 if (token.startsWith('pokeguys:')) {
     const crypto = require('node:crypto');
 
