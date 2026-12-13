@@ -392,7 +392,10 @@ class Ladder extends LadderStore {
 
 		// users must be different
 		if (new Set(users).size !== users.length) return false;
-
+		// PokeGuys: Simplified matchmaking
+if (formatid.includes('pokeguys')) {
+    return true;
+}
 		if (Config.noipchecks) {
 			users[0].lastMatch = users[1].id;
 			users[1].lastMatch = users[0].id;
