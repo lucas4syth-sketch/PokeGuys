@@ -6225,8 +6225,8 @@ export const Formats: import('../sim/dex-formats').FormatList = [
 // PokeGuys: Hide all standard Showdown formats.
 for (const format of Formats) {
     if ('name' in format) {
-        format.searchShow = false;
-        format.challengeShow = false;
-        format.tournamentShow = false;
+        format.searchShow = true;
+        format.challengeShow = true;
+        format.tournamentShow = true;
     }
 }
