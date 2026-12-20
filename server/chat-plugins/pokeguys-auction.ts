@@ -43,3 +43,37 @@ export const commands: Chat.ChatCommands = {
 }
     },
 };
+export const pages: Chat.PageTable = {
+    async pokeguysauction(query, user) {
+        this.title = "PokeGuys Auction";
+
+        if (!user.named || !user.registered) {
+            return '<div class="pad">Please log in to access the auction.</div>';
+        }
+
+        try {
+            const result = await auctionRequest('auction_state', {
+                season: 1,
+                actorId: user.id,
+                isAdmin: user.can('bypassall'),
+            });
+
+            if (!result.ok) {
+                return '<div class="pad">Auction access unavailable.</div>';
+            }
+
+            return `
+                <div class="pad">
+                    <h1>PokeGuys Auction</h1>
+                    <h2>Season 1</h2>
+                    <p>Budget: $1,000</p>
+                    <p>Roster size: 9 Pokémon</p>
+                    <p>493 Pokémon available</p>
+                    <p>The auction is currently being prepared.</p>
+                </div>
+            `;
+        } catch {
+            return '<div class="pad">Auction connection failed.</div>';
+        }
+    },
+};
