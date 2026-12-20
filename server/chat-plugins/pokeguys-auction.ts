@@ -35,8 +35,11 @@ export const commands: Chat.ChatCommands = {
             }
 
             this.sendReply("PokeGuys Auction API connected!");
-        } catch {
-            this.errorReply("Unable to connect to the Auction API.");
-        }
+} catch (error) {
+    this.errorReply(
+        "Auction API error: " +
+        (error instanceof Error ? error.message : String(error))
+    );
+}
     },
 };
