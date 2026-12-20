@@ -25,7 +25,7 @@ async function auctionRequest(
 
 export const commands: Chat.ChatCommands = {
     async auctionhealth(target, room, user) {
-        this.checkCan('hotpatch');
+    this.checkCan('bypassall');
 
         try {
             const result = await auctionRequest('health');
