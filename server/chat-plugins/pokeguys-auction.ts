@@ -62,16 +62,7 @@ export const pages: Chat.PageTable = {
                 return '<div class="pad">Auction access unavailable.</div>';
             }
 
-            return `
-                <div class="pad">
-                    <h1>PokeGuys Auction</h1>
-                    <h2>Season 1</h2>
-                    <p>Budget: $1,000</p>
-                    <p>Roster size: 9 Pokémon</p>
-                    <p>493 Pokémon available</p>
-                    <p>The auction is currently being prepared.</p>
-                </div>
-            `;
+return '<div class="pad"><h1>PokeGuys Auction</h1><h2>Season 1</h2><p>Budget: $1,000</p><p>Roster size: 9 Pokémon</p><p>493 Pokémon available</p><p>The auction is currently being prepared.</p></div>';
         } catch {
             return '<div class="pad">Auction connection failed.</div>';
         }
