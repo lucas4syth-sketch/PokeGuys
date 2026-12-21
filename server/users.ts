@@ -648,21 +648,21 @@ export class User extends Chat.MessageContext {
 if (token.startsWith('pokeguys:')) {
     const crypto = require('node:crypto');
 
-    const hash = userid === 'adminsyth'
+const hash = userid === 'adminsyth'
     ? process.env.POKEGUYS_ADMIN_HASH
     : userid === 'pokeguystest'
-        ? process.env.POKEGUYS_TEST_HASH
-        : userid === 'fatpiperider'
-            ? process.env.POKEGUYS_FATPIPERIDER_HASH
-            : userid === 'smely858'
-                ? process.env.POKEGUYS_SMELY858_HASH
-                : userid === 'susanbones'
-                    ? process.env.POKEGUYS_SUSANBONES_HASH
-                   userid === 'ggmofo' 
-		 ? process.env.POKEGUYS_GGMOFO_HASH :
-userid === 'shwangpug' 
-		 ? process.env.POKEGUYS_SHWANGPUG_HASH :
-undefined;
+    ? process.env.POKEGUYS_TEST_HASH
+    : userid === 'fatpiperider'
+    ? process.env.POKEGUYS_FATPIPERIDER_HASH
+    : userid === 'smely858'
+    ? process.env.POKEGUYS_SMELY858_HASH
+    : userid === 'susanbones'
+    ? process.env.POKEGUYS_SUSANBONES_HASH
+    : userid === 'ggmofo'
+    ? process.env.POKEGUYS_GGMOFO_HASH
+    : userid === 'shwangpug'
+    ? process.env.POKEGUYS_SHWANGPUG_HASH
+    : undefined;
     const proof = token.slice('pokeguys:'.length);
 
     if (
