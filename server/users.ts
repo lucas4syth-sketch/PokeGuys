@@ -658,9 +658,11 @@ if (token.startsWith('pokeguys:')) {
                 ? process.env.POKEGUYS_SMELY858_HASH
                 : userid === 'susanbones'
                     ? process.env.POKEGUYS_SUSANBONES_HASH
-                    : userid === 'ggmofo'
-                        ? process.env.POKEGUYS_GGMOFO_HASH
-                        : undefined;
+                   userid === 'ggmofo' 
+		 ? process.env.POKEGUYS_GGMOFO_HASH :
+userid === 'shwangpug' 
+		 ? process.env.POKEGUYS_SHWANGPUG_HASH :
+undefined;
     const proof = token.slice('pokeguys:'.length);
 
     if (
