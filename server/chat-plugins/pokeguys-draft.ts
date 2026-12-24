@@ -129,7 +129,13 @@ async function loadDraft(user: User, connection: Connection, preview?: string) {
         if (!response.ok) throw new Error('Request failed');
         const data = await response.json() as {ok: boolean; registration?: Registration; error?: string};
         if (data.ok === true && data.registration) {
-            html = renderDraft(data.registration, user.name);
+           html = renderDraft(data.registration, user.name);
+
+if (preview !== undefined) {
+    html = '<div class="infobox"><strong>' +
+        escapeText(checkDraftRoster(data.registration.owned, preview)) +
+        '</strong></div>' + html;
+}
         } else if (data.error === 'Not a participant in this season.' || data.error === 'Coach account required.') {
             html = frame('<p>This account isn’t a Season 1 coach.</p>' + catalogue);
         } else if (data.error?.startsWith('Registration paused until trade ownership')) {
@@ -154,6 +160,18 @@ export const pages: Chat.PageTable = {
 };
 
 export const commands: Chat.ChatCommands = {
+	    async pgdraftcheck(target, room, user, connection) {
+        if (!connection.openPages?.has(PAGE)) {
+            return this.errorReply('Open the Draft Tournament page first.');
+        }
+
+        const html = await loadDraft(user, connection, target.trim());
+
+        if (html && connection.user === user &&
+            connection.openPages?.has(PAGE)) {
+            connection.send('>view-' + PAGE + '\n|pagehtml|' + html);
+        }
+    },
     async pgdraftrefresh(target, room, user, connection) {
         if (!connection.openPages?.has(PAGE)) return this.errorReply('Open /join view-pokeguysdraft first.');
         const html = await loadDraft(user, connection);
