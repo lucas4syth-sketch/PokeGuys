@@ -458,3 +458,226 @@ export const handlers = {
         }
     },
 };
+type PgBoardGame = {
+    player1: string | null;
+    player2: string | null;
+    winner: string | null;
+    score: [number, number] | null;
+    status: string;
+    key?: string;
+};
+
+type PgBoard = {
+    season: number;
+    status: string;
+    regularDone: number;
+    playoffDone: number;
+    standings: {
+        id: string; rank: number; wins: number; losses: number;
+        ko: number; lost: number; diff: number; seed: number | null;
+    }[];
+    fixtures: PgBoardGame[];
+    playoffs: PgBoardGame[];
+    places: string[];
+};
+
+async function pgDraftBoard(actorId: string): Promise<string> {
+    const wrap = (body: string) =>
+        '<div class="pad" style="max-width:800px;margin:auto;padding:0 16px 16px">' +
+        '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Season 1 dashboard</h2>' +
+        body + '</div></div>';
+
+    try {
+        const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
+        const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
+
+        if (!url || !secret || !actorId) {
+            throw new Error('Missing configuration');
+        }
+
+        const response = await fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                action: 'draft_dashboard',
+                season: SEASON,
+                actorId,
+                secret
+            }),
+            signal: AbortSignal.timeout(12000),
+        });
+
+        if (!response.ok) throw new Error('Dashboard request failed');
+
+        const data = await response.json() as {
+            ok: boolean;
+            board?: PgBoard;
+        };
+
+        const board = data.board;
+
+        if (data.ok !== true || !board || board.season !== SEASON ||
+            /test999[a-f]|D999-|sim999-/i.test(JSON.stringify(board))) {
+            throw new Error('Unexpected dashboard');
+        }
+
+        return wrap(pgRenderBoard(board, actorId));
+    } catch {
+        return wrap(
+            '<p>Standings and fixtures are temporarily unavailable. Use Refresh to try again.</p>'
+        );
+    }
+}
+
+function pgRenderBoard(b: PgBoard, actor: string): string {
+    const count = (n: number, max: number) => {
+        if (!Number.isInteger(n) || n < 0 || n > max) {
+            throw new Error('Invalid total');
+        }
+        return String(n);
+    };
+
+    const coach = (id: string | null) => {
+        if (id === null) return 'TBD';
+
+        if (typeof id !== 'string' || !/^[a-z0-9]{1,60}$/.test(id)) {
+            throw new Error('Invalid coach');
+        }
+
+        return id === actor
+            ? '<strong>' + escapeText(id) + ' (you)</strong>'
+            : escapeText(id);
+    };
+
+    const table = (head: string[], rows: string[][]) =>
+        '<div style="overflow-x:auto">' +
+        '<table style="width:100%;text-align:left;border-spacing:5px">' +
+        '<thead><tr>' +
+        head.map(label => '<th>' + label + '</th>').join('') +
+        '</tr></thead><tbody>' +
+        rows.map(row =>
+            '<tr>' + row.map(v => '<td>' + v + '</td>').join('') + '</tr>'
+        ).join('') +
+        '</tbody></table></div>';
+
+    const labels = new Map([
+        ['QF1', 'Quarterfinal 1'],
+        ['QF2', 'Quarterfinal 2'],
+        ['FIFTH', '5th place'],
+        ['SF1', 'Semifinal 1'],
+        ['SF2', 'Semifinal 2'],
+        ['THIRD', '3rd place'],
+        ['FINAL', 'Championship'],
+    ]);
+
+    const states = new Map([
+        ['AVAILABLE', 'Available'],
+        ['IN_PROGRESS', 'In progress'],
+        ['WAITING', 'Waiting']
+    ]);
+
+    function game(g: PgBoardGame): string[] {
+        const line = coach(g.player1) + ' vs ' + coach(g.player2);
+
+        if (g.status === 'COMPLETED' && g.score && g.winner) {
+            return [
+                line,
+                count(g.score[0], 6) + '–' +
+                count(g.score[1], 6) + ' · ' +
+                coach(g.winner) + ' won'
+            ];
+        }
+
+        const label = states.get(g.status);
+
+        if (!label) throw new Error('Invalid fixture status');
+
+        return [line, label];
+    }
+
+    if (![b.standings, b.fixtures, b.playoffs, b.places]
+        .every(x => Array.isArray(x))) {
+        throw new Error('Invalid dashboard lists');
+    }
+
+    let html =
+        '<p><strong>Regular season</strong> ' +
+        count(b.regularDone, 15) + '/15 · ' +
+        '<strong>Playoffs</strong> ' +
+        count(b.playoffDone, 7) + '/7</p>';
+
+    if (b.status === 'NO_FIXTURES') {
+        return html +
+            '<p>No fixtures yet. When the season starts, you can play your five opponents in any order.</p>' +
+            '<p>The top two seeds get a bye. All seven playoff matches, including the 3rd and 5th place games, are best of one.</p>';
+    }
+
+    if (b.standings.length !== 6 || b.fixtures.length !== 15 ||
+        (b.playoffs.length !== 0 && b.playoffs.length !== 7)) {
+        throw new Error('Unexpected fixture count');
+    }
+
+    if (b.status === 'COMPLETE') {
+        if (b.places.length !== 6 ||
+            b.playoffDone !== 7 ||
+            b.regularDone !== 15) {
+            throw new Error('Missing results');
+        }
+
+        html += '<h3>Final places</h3><ol>' +
+            b.places.map(id =>
+                '<li>' + coach(id) + '</li>'
+            ).join('') + '</ol>';
+    }
+
+    if (b.status === 'TIEBREAKER_REQUIRED') {
+        html += '<p>A tiebreaker is needed before playoff seeding.</p>';
+    }
+
+    const mine = [...b.fixtures, ...b.playoffs].filter(g =>
+        g.status !== 'COMPLETED' &&
+        (g.player1 === actor || g.player2 === actor)
+    );
+
+    if (mine.length) {
+        html += '<h3>Your remaining matches</h3>' +
+            table(['Match', 'Status'], mine.map(game));
+    }
+
+    html += '<h3>Regular-season standings</h3>' +
+        table(
+            ['#', 'Coach', 'W–L', 'KOs', 'Lost', '+/−', 'Seed'],
+            b.standings.map(p => [
+                count(p.rank, 6),
+                coach(p.id),
+                count(p.wins, 5) + '–' + count(p.losses, 5),
+                count(p.ko, 30),
+                count(p.lost, 30),
+                (p.diff < 0 ? '−' : p.diff > 0 ? '+' : '') +
+                    count(Math.abs(p.diff), 30),
+                p.seed === null ? '—' : count(p.seed, 6),
+            ])
+        );
+
+    html += '<h3>Playoffs</h3>';
+
+    if (!b.playoffs.length) {
+        html += '<p>Matchups will appear once the playoff bracket is generated.</p>';
+    } else {
+        const games: string[][] = [];
+
+        for (const [key, label] of labels) {
+            const match = b.playoffs.find(g => g.key === key);
+
+            if (!match) throw new Error('Missing playoff match');
+
+            games.push([label, ...game(match)]);
+        }
+
+        html += table(['Stage', 'Match', 'Result'], games);
+    }
+
+    return html +
+        '<h3>Regular-season fixtures</h3>' +
+        table(['Match', 'Result'], b.fixtures.map(game));
+}
