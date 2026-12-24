@@ -1,0 +1,140 @@
+// New file: server/chat-plugins/pokeguys-draft.ts
+// Season 1 private dashboard. The sole API action here is draft_mine.
+const PAGE = 'pokeguysdraft';
+const SEASON = 1;
+const title = 'Draft Tournament';
+const requests = new WeakMap<Connection, object>();
+
+type Registration = {
+    season: number;
+    phase: string;
+    owned: string[];
+    locked: boolean;
+    canEdit: boolean;
+    sets: {speciesId: string}[];
+};
+
+function escapeText(value: string) {
+    return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/[\r\n]/g, ' ');
+}
+
+function frame(body: string) {
+    return '<div class="pad" style="max-width:800px;margin:auto;padding:16px">' +
+        '<h1>Draft Tournament</h1><p>Season 1 · Gen 4 Singles · Best of 1</p>' +
+        body + '</div>';
+}
+
+const refresh = '<button class="button" name="send" value="/pgdraftrefresh">Refresh</button>';
+const catalogue = '<button class="button" name="send" value="/join view-pokeguyscatalogue">Pokémon Catalogue</button>';
+const auction = '<button class="button" name="send" value="/join view-pokeguysauction">Auction room</button>';
+
+function renderDraft(r: Registration, name: string) {
+    if (r.season !== SEASON || typeof r.phase !== 'string' ||
+        typeof r.locked !== 'boolean' || typeof r.canEdit !== 'boolean' ||
+        !Array.isArray(r.owned) || !Array.isArray(r.sets) || r.owned.length > 9 ||
+        new Set(r.owned).size !== r.owned.length ||
+        r.owned.some(id => typeof id !== 'string' || !/^[a-z0-9]{1,60}$/.test(id))) {
+        throw new Error('Unexpected registration data');
+    }
+    const saved = new Set(r.sets.map(s => s.speciesId));
+    if (saved.size !== r.sets.length || r.sets.some(s => !r.owned.includes(s.speciesId))) {
+        throw new Error('Unexpected roster');
+    }
+    const status = r.locked ? 'Locked' : r.canEdit ?
+        (saved.size === 9 ? 'Submitted' : 'Open') : 'Closed';
+    const note = r.phase === 'SETUP' ? 'The auction hasn’t started yet.' :
+        r.phase === 'AUCTION' ? 'Refresh after a purchase to see your updated roster.' :
+        r.locked ? 'Your builds are locked. Held items can still change.' :
+        r.canEdit ? 'This page currently shows registration status only.' : '';
+    const rows = r.owned.map(id => {
+        const mon = Dex.species.get(id);
+        const label = mon.exists ? mon.name : id;
+        return '<tr><td style="padding:8px 0"><psicon pokemon="' + id + '" /> <strong>' +
+            escapeText(label) + '</strong></td><td>' +
+            (saved.has(id) ? (r.locked ? 'Locked' : 'Saved') : 'No set saved') + '</td></tr>';
+    }).join('');
+    return frame(
+        '<p>' + refresh + ' ' + auction + ' ' + catalogue + '</p>' +
+        '<div class="infobox" style="padding:14px;margin:12px 0"><strong>' + escapeText(name) +
+        '</strong> · Phase: ' + escapeText(r.phase.replace(/_/g, ' ')) +
+        '<p>Registration: <strong>' + status + '</strong> · ' + saved.size + '/9 sets saved</p>' +
+        (note ? '<p>' + note + '</p>' : '') + '</div>' +
+        '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Your private roster · ' +
+        r.owned.length + '/9 Pokémon</h2>' +
+        (rows ? '<table style="width:100%;text-align:left"><thead><tr><th>Pokémon</th>' +
+            '<th>Registration</th></tr></thead><tbody>' + rows + '</tbody></table>' :
+            '<p>No Pokémon purchased yet.</p>') + '</div>' +
+        '<h3>Season format</h3><p>Five round robin matches per coach. All six coaches qualify for the playoffs. ' +
+        'The top two seeds receive a first-round bye.</p>'
+    );
+}
+
+async function loadDraft(user: User, connection: Connection) {
+    const ticket = {};
+    requests.set(connection, ticket);
+    const actorId = user.id;
+    if (!user.named || !user.registered || connection.user !== user) {
+        return frame('<p>Sign in to PokeGuys, then reopen this page.</p>');
+    }
+    const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
+    const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
+    if (!url || !secret) return frame('<p>Auction API configuration is missing.</p>');
+    let html: string;
+    try {
+        const response = await fetch(url, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action: 'draft_mine', season: SEASON, actorId, secret}),
+            signal: AbortSignal.timeout(25000),
+        });
+        if (!response.ok) throw new Error('Request failed');
+        const data = await response.json() as {ok: boolean; registration?: Registration; error?: string};
+        if (data.ok === true && data.registration) {
+            html = renderDraft(data.registration, user.name);
+        } else if (data.error === 'Not a participant in this season.' || data.error === 'Coach account required.') {
+            html = frame('<p>This account isn’t a Season 1 coach.</p>' + catalogue);
+        } else if (data.error?.startsWith('Registration paused until trade ownership')) {
+            html = frame('<p>Registration is paused while trades are reconciled.</p>' + refresh);
+        } else {
+            html = frame('<p>Could not verify registration. Ask the league administrator to check the deployment.</p>' + refresh);
+        }
+    } catch {
+        html = frame('<p>Could not load your roster. Refresh to try again.</p>' + refresh);
+    }
+    if (requests.get(connection) !== ticket || connection.user !== user || user.id !== actorId ||
+        !user.named || !user.registered || !connection.openPages?.has(PAGE)) return;
+    return html;
+}
+
+export const pages: Chat.PageTable = {
+    async pokeguysdraft(query, user, connection) {
+        this.title = title;
+        if (this.pageid.replace(/^view-/, '') !== PAGE) return frame('<p>Open /join view-pokeguysdraft.</p>');
+        return await loadDraft(user, connection);
+    },
+};
+
+export const commands: Chat.ChatCommands = {
+    async pgdraftrefresh(target, room, user, connection) {
+        if (!connection.openPages?.has(PAGE)) return this.errorReply('Open /join view-pokeguysdraft first.');
+        const html = await loadDraft(user, connection);
+        if (html && connection.user === user && connection.openPages?.has(PAGE)) {
+            connection.send('>view-' + PAGE + '\n|title|' + title + '\n|pagehtml|' + html);
+        }
+    },
+};
+
+export const handlers = {
+    onRoomClose(id: string, user: User, connection: Connection, page: boolean) {
+        if (page && id.replace(/^view-/, '') === PAGE) requests.delete(connection);
+    },
+    onRename(user: User, oldID: ID, newID: ID) {
+        if (oldID === newID) return;
+        for (const connection of user.connections) {
+            requests.delete(connection);
+            if (connection.openPages?.has(PAGE)) {
+                connection.send('>view-' + PAGE + '\n|pagehtml|' + frame('<p>Account changed. Reopen this page.</p>'));
+            }
+        }
+    },
+};
