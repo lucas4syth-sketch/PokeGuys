@@ -60,7 +60,8 @@ function renderDraft(r: Registration, name: string) {
         '</strong> · Phase: ' + escapeText(r.phase.replace(/_/g, ' ')) +
         '<p>Registration: <strong>' + status + '</strong> · ' + saved.size + '/9 sets saved</p>' +
         (note ? '<p>' + note + '</p>' : '') + '</div>' +
-        '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Your private roster · ' +
+        '<div class="pokeguys-draft-picker"></div>' +
+'<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Your private roster · ' +
         r.owned.length + '/9 Pokémon</h2>' +
         (rows ? '<table style="width:100%;text-align:left"><thead><tr><th>Pokémon</th>' +
             '<th>Registration</th></tr></thead><tbody>' + rows + '</tbody></table>' :
