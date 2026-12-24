@@ -222,7 +222,7 @@ Mewtwo
 Ability: Pressure
 EVs: 252 SpA / 4 SpD / 252 Spe
 Timid Nature
-- Psychic
+- Hidden Power Ice
 
 Groudon
 Ability: Drought
