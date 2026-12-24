@@ -125,6 +125,58 @@ function validateDraftTeam(packed: string) {
         };
     });
 }
+async function saveDraftTeam(user: User, packed: string) {
+    if (!user.named || !user.registered) {
+        throw new Error('Please sign in first.');
+    }
+
+    const actorId = user.id;
+    const team = validateDraftTeam(packed);
+
+    const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
+    const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
+
+    if (!url || !secret) {
+        throw new Error('Auction API configuration is missing.');
+    }
+
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+            action: 'draft_save',
+            season: SEASON,
+            actorId,
+            secret,
+            team,
+        }),
+        signal: AbortSignal.timeout(25000),
+    });
+
+    if (!response.ok) {
+        throw new Error('Unable to connect to the registration API.');
+    }
+
+    const data = await response.json() as {
+        ok: boolean;
+        error?: string;
+        registration?: Registration;
+    };
+
+    if (
+        data.ok !== true ||
+        !data.registration ||
+        data.registration.sets.length !== 9
+    ) {
+        throw new Error(
+            data.error || 'Team registration could not be confirmed.'
+        );
+    }
+
+    return data.registration;
+}
 function checkDraftRoster(owned: string[], target: string) {
     const ids = target.split(',');
 
@@ -214,6 +266,62 @@ export const pages: Chat.PageTable = {
 };
 
 export const commands: Chat.ChatCommands = {
+	    async pgdraftsubmit(target, room, user, connection) {
+        if (!user.named || !user.registered) {
+            return this.errorReply('Please sign in first.');
+        }
+
+        if (!connection.openPages?.has(PAGE)) {
+            return this.errorReply('Open the Draft Tournament page first.');
+        }
+
+        if (!target || target.length > 60000) {
+            return this.errorReply('Invalid team submission.');
+        }
+
+        const actorId = user.id;
+        const ticket = {};
+        requests.set(connection, ticket);
+
+        let html: string;
+
+        try {
+            const packed = decodeURIComponent(target.trim());
+            const registration = await saveDraftTeam(user, packed);
+
+            html =
+                '<div class="infobox" style="padding:14px">' +
+                '<strong style="color:green">' +
+                'Team registered successfully! 9/9 Pokémon saved.' +
+                '</strong><p>You can edit and resubmit your team ' +
+                'until the tournament begins.</p></div>' +
+                renderDraft(registration, user.name);
+
+        } catch (error) {
+            if (requests.get(connection) !== ticket ||
+                connection.user !== user ||
+                user.id !== actorId ||
+                !connection.openPages?.has(PAGE)) return;
+
+            const message = error instanceof Error ?
+                error.message : 'Registration failed.';
+
+            connection.send(
+                '|popup|' + message.replace(/[\r\n|]+/g, ' ')
+            );
+            return;
+        }
+
+        if (requests.get(connection) !== ticket ||
+            connection.user !== user ||
+            user.id !== actorId ||
+            !user.registered ||
+            !connection.openPages?.has(PAGE)) return;
+
+        connection.send(
+            '>view-' + PAGE + '\n|pagehtml|' + html
+        );
+    },
 	    pgdrafttest(target, room, user) {
         this.checkCan('lockdown');
 
