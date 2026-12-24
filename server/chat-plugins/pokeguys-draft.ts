@@ -1,3 +1,5 @@
+import { TeamValidator } from '../../sim/team-validator';
+import { Teams } from '../../sim/teams';
 // New file: server/chat-plugins/pokeguys-draft.ts
 // Season 1 private dashboard. The sole API action here is draft_mine.
 const PAGE = 'pokeguysdraft';
@@ -71,6 +73,58 @@ function renderDraft(r: Registration, name: string) {
     );
 }
 
+function validateDraftTeam(packed: string) {
+    if (!packed || packed.length > 20000) {
+        throw new Error('Invalid team data.');
+    }
+
+    const team = Teams.unpack(packed);
+
+    if (!team || team.length !== 9) {
+        throw new Error('Your draft team must contain exactly 9 Pokémon.');
+    }
+
+    const validator = new TeamValidator('gen4pokeguysdraft');
+
+    const problems = validator.validateTeam(team);
+
+    if (problems?.length) {
+        throw new Error(problems.join('\n'));
+    }
+
+    const dex = Dex.mod('gen4');
+
+    return team.map(set => {
+        const species = dex.species.get(set.species);
+
+        return {
+            speciesId: toID(species.baseSpecies),
+            form: species.id,
+            ability: toID(set.ability),
+            nature: toID(set.nature || 'Serious'),
+
+            moves: set.moves.map(move => toID(move)),
+
+            evs: {
+                hp: set.evs?.hp ?? 0,
+                atk: set.evs?.atk ?? 0,
+                def: set.evs?.def ?? 0,
+                spa: set.evs?.spa ?? 0,
+                spd: set.evs?.spd ?? 0,
+                spe: set.evs?.spe ?? 0,
+            },
+
+            ivs: {
+                hp: set.ivs?.hp ?? 31,
+                atk: set.ivs?.atk ?? 31,
+                def: set.ivs?.def ?? 31,
+                spa: set.ivs?.spa ?? 31,
+                spd: set.ivs?.spd ?? 31,
+                spe: set.ivs?.spe ?? 31,
+            },
+        };
+    });
+}
 function checkDraftRoster(owned: string[], target: string) {
     const ids = target.split(',');
 
@@ -160,6 +214,86 @@ export const pages: Chat.PageTable = {
 };
 
 export const commands: Chat.ChatCommands = {
+	    pgdrafttest(target, room, user) {
+        this.checkCan('lockdown');
+
+        const team = Teams.import(`
+Mewtwo
+Ability: Pressure
+EVs: 252 SpA / 4 SpD / 252 Spe
+Timid Nature
+- Psychic
+
+Groudon
+Ability: Drought
+EVs: 252 HP / 252 Atk / 4 Def
+Adamant Nature
+- Earthquake
+
+Kyogre
+Ability: Drizzle
+EVs: 252 HP / 252 SpA / 4 SpD
+Modest Nature
+- Surf
+
+Tyranitar
+Ability: Sand Stream
+EVs: 252 HP / 252 Atk / 4 Def
+Adamant Nature
+- Crunch
+
+Gengar
+Ability: Levitate
+EVs: 252 SpA / 4 SpD / 252 Spe
+Timid Nature
+- Shadow Ball
+
+Gyarados
+Ability: Intimidate
+EVs: 252 Atk / 4 Def / 252 Spe
+Adamant Nature
+- Waterfall
+
+Dragonite
+Ability: Inner Focus
+EVs: 252 Atk / 4 Def / 252 Spe
+Adamant Nature
+- Dragon Claw
+
+Blissey
+Ability: Natural Cure
+EVs: 252 HP / 252 Def / 4 SpD
+Bold Nature
+- Soft-Boiled
+
+Magikarp
+Ability: Swift Swim
+EVs: 252 Atk / 4 Def / 252 Spe
+Jolly Nature
+- Splash
+        `.trim());
+
+        if (!team) {
+            return this.errorReply('Unable to create test team.');
+        }
+
+        try {
+            const validated = validateDraftTeam(Teams.pack(team));
+
+            this.sendReply(
+                'Draft validation passed!\n' +
+                'Pokémon validated: ' + validated.length + '\n' +
+                'Legendary Pokémon allowed.\n' +
+                'Restricted Pokémon limit removed.\n' +
+                'No tournament data saved.'
+            );
+        } catch (error) {
+            return this.errorReply(
+                error instanceof Error ? error.message :
+                'Draft validation failed.'
+            );
+        }
+    },
 	    pgdrafthealth(target, room, user) {
         this.checkCan('lockdown');
 
