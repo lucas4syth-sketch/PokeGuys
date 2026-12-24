@@ -235,7 +235,8 @@ async function loadDraft(user: User, connection: Connection, preview?: string) {
         if (!response.ok) throw new Error('Request failed');
         const data = await response.json() as {ok: boolean; registration?: Registration; error?: string};
         if (data.ok === true && data.registration) {
-           html = renderDraft(data.registration, user.name);
+           html = renderDraft(data.registration, user.name)
+    + await pgDraftBoard(actorId);
 
 if (preview !== undefined) {
     html = '<div class="infobox"><strong>' +
@@ -295,7 +296,8 @@ export const commands: Chat.ChatCommands = {
                 'Team registered successfully! 9/9 Pokémon saved.' +
                 '</strong><p>You can edit and resubmit your team ' +
                 'until the tournament begins.</p></div>' +
-                renderDraft(registration, user.name);
+                renderDraft(registration, user.name)
+    + await pgDraftBoard(actorId);
 
         } catch (error) {
             if (requests.get(connection) !== ticket ||
