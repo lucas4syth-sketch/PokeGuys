@@ -209,7 +209,118 @@ export const Formats: import('../sim/dex-formats').FormatList = [
             return problems;
         },
     },
+    // ==========================================
+    // POKEGUYS DRAFT
+    // ==========================================
 
+    {
+        name: "[Gen 4] PokeGuys Draft",
+        desc: "Official PokeGuys Auction Tournament. Bring 9, Pick 6.",
+        mod: 'gen4',
+        gameType: 'singles',
+
+        searchShow: false,
+        challengeShow: false,
+        tournamentShow: false,
+        rated: false,
+
+        ruleset: [
+            'Obtainable',
+            'Min Team Size = 9',
+            'Max Team Size = 9',
+            'Picked Team Size = 6',
+            'Min Level = 100',
+            'Max Level = 100',
+            'Default Level = 100',
+            'Species Clause',
+            'Item Clause = 1',
+            'HP Percentage Mod',
+            'Cancel Mod',
+            'Endless Battle Clause',
+        ],
+
+        onTeamPreview() {
+            this.add('clearpoke');
+
+            for (const pokemon of this.getAllPokemon()) {
+                this.add(
+                    'poke',
+                    pokemon.side.id,
+                    pokemon.species.name,
+                    ''
+                );
+            }
+
+            this.makeRequest('teampreview');
+        },
+
+        onValidateTeam(team) {
+            const problems: string[] = [];
+
+            for (const set of team) {
+                const species = this.dex.species.get(set.species);
+                const base = species.baseSpecies;
+
+                if (!species.exists || species.gen > 4) {
+                    problems.push(
+                        `${set.species} does not exist in Generation IV.`
+                    );
+                    continue;
+                }
+
+                const moves = set.moves.map(
+                    move => this.dex.moves.get(move)
+                );
+
+                const moveIds = moves.map(move => move.id);
+
+                if (moveIds.some(id => id.startsWith('hiddenpower'))) {
+                    problems.push(
+                        `${species.name} cannot use Hidden Power.`
+                    );
+                }
+
+                const hasBatonPass = moveIds.includes('batonpass');
+                const hasDoubleTeam = moveIds.includes('doubleteam');
+                const hasSpore = moveIds.includes('spore');
+
+                if (hasBatonPass && hasDoubleTeam) {
+                    problems.push(
+                        `${species.name} cannot have both Baton Pass and Double Team.`
+                    );
+                }
+
+                if (
+                    base === 'Smeargle' &&
+                    hasBatonPass &&
+                    hasSpore
+                ) {
+                    const hasStatBoostingMove = moves.some(move => {
+                        return (
+                            specialBoostingMoves.has(move.id) ||
+                            (
+                                move.target === 'self' &&
+                                hasPositiveBoost(move.boosts)
+                            ) ||
+                            hasPositiveBoost(move.self?.boosts) ||
+                            hasPositiveBoost(move.secondary?.self?.boosts) ||
+                            (move.secondaries || []).some(
+                                effect => hasPositiveBoost(effect.self?.boosts)
+                            )
+                        );
+                    });
+
+                    if (hasStatBoostingMove) {
+                        problems.push(
+                            'Smeargle cannot combine Baton Pass, Spore and a stat-increasing move.'
+                        );
+                    }
+                }
+            }
+
+            return problems;
+        },
+    },
     // ==========================================
     // POKEGUYS RANDOMS
     // ==========================================
