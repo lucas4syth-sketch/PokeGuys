@@ -132,7 +132,8 @@ function renderAuction(state: AuctionState, admin: boolean, notice?: string) {
         '<p><strong>' + esc(label) + '</strong> &nbsp; | &nbsp; $1,000 budget &nbsp; | &nbsp; 9 Pokémon</p>',
         '<p>' + refresh + ' ' + button(testing ? 'Season 1' : 'Test auction',
             '/join view-' + pageKey(testing ? 1 : AUCTION_TEST_SEASON)) + ' ' +
-            button('Pokémon Catalogue', '/join view-' + catalogueKey(season)) + '</p>',
+            button('Pokémon Catalogue', '/join view-' + catalogueKey(season)) + ' ' +
+button('Draft Tournament', '/join view-pokeguysdraft') + '</p>',
     ];
     if (notice) parts.push('<div class="message-error">' + esc(notice) + '</div>');
 
