@@ -71,7 +71,45 @@ function renderDraft(r: Registration, name: string) {
     );
 }
 
-async function loadDraft(user: User, connection: Connection) {
+function checkDraftRoster(owned: string[], target: string) {
+    const ids = target.split(',');
+
+    if (ids.length !== 9 ||
+        ids.some(id => !/^[a-z0-9]{1,60}$/.test(id))) {
+        return 'Select exactly nine Pokémon.';
+    }
+
+    const selected = new Set<string>();
+
+    for (const id of ids) {
+        const mon = Dex.mod('gen4').species.get(id);
+
+        if (!mon.exists || mon.gen > 4) {
+            return 'Unknown Gen 4 species.';
+        }
+
+        const base = toID(mon.baseSpecies);
+
+        if (selected.has(base)) {
+            return 'Duplicate species. Different forms count as one species.';
+        }
+
+        selected.add(base);
+    }
+
+    if (owned.length !== 9) {
+        return 'You own ' + owned.length +
+            '/9 Pokémon. Finish the auction first.';
+    }
+
+    if (!owned.every(id => selected.has(id))) {
+        return 'Your team differs from your auction roster.';
+    }
+
+    return 'All nine species match your roster. Nothing saved.';
+}
+
+async function loadDraft(user: User, connection: Connection, preview?: string) {
     const ticket = {};
     requests.set(connection, ticket);
     const actorId = user.id;
