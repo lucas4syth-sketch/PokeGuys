@@ -160,6 +160,25 @@ export const pages: Chat.PageTable = {
 };
 
 export const commands: Chat.ChatCommands = {
+	    pgdrafthealth(target, room, user) {
+        this.checkCan('lockdown');
+
+        const format = Dex.formats.get('gen4pokeguysdraft');
+
+        if (!format.exists) {
+            return this.errorReply('Draft format not found.');
+        }
+
+        const rules = Dex.formats.getRuleTable(format);
+
+        this.sendReply(
+            'PokeGuys Draft format loaded successfully!\n' +
+            'Generation: ' + format.mod + '\n' +
+            'Minimum team size: ' + rules.minTeamSize + '\n' +
+            'Maximum team size: ' + rules.maxTeamSize + '\n' +
+            'Selected team size: ' + rules.pickedTeamSize
+        );
+    },
 	    async pgdraftcheck(target, room, user, connection) {
         if (!connection.openPages?.has(PAGE)) {
             return this.errorReply('Open the Draft Tournament page first.');
