@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25I
+// PokeGuys Draft | Full server plugin | Step 25M
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -56,7 +56,7 @@ function renderDraft(r: Registration, name: string) {
             (saved.has(id) ? (r.locked ? 'Locked' : 'Saved') : 'No set saved') + '</td></tr>';
     }).join('');
     return frame(
-        '<p>' + refresh + ' ' + auction + ' ' + catalogue + '</p>' +
+        '<p>' + refresh + ' ' + auction + ' ' + catalogue + ' <button class="button" name="send" value="/pgdraftarchive">Tournament history</button></p>' +
         '<div class="infobox" style="padding:14px;margin:12px 0"><strong>' + escapeText(name) +
         '</strong> · Phase: ' + escapeText(r.phase.replace(/_/g, ' ')) +
         '<p>Registration: <strong>' + status + '</strong> · ' + saved.size + '/9 sets saved</p>' +
@@ -1222,7 +1222,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25I. Check the live server session before fetching or displaying admin data.
+// Step 25M. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1231,6 +1231,7 @@ function pgAdminBox(body = '') {
         '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Tournament administration</h2>' +
         '<button class="button" name="send" value="/pgdraftadmin">' +
         (body ? 'Refresh admin status' : 'View admin status') + '</button>' +
+        ' <button class="button" name="send" value="/pgdraftarchive 999">Preview test archive</button>' +
         body + '</div></div>';
 }
 type PgAdminData = {
@@ -1571,3 +1572,65 @@ const pgDecisionCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands, pgDecisionCommands);
+
+type PgArchiveSnapshot = {
+    season: number; champion: string;
+    places: {place:number; coach:string; seed:number; wins:number; losses:number; ko:number; lost:number; diff:number}[];
+    games: {matchId:string; stage:string; round:number; first:string; second:string; winner:string;
+        firstKO:number; secondKO:number; type:string}[];
+};
+function pgArchiveView(snapshot: PgArchiveSnapshot) {
+    const esc = (value: unknown) => escapeText(String(value));
+    const table = (head: string[], rows: string[][]) => '<div style="overflow-x:auto"><table style="width:100%;text-align:left">' +
+        '<thead><tr>' + head.map(v => '<th>' + esc(v) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(row => '<tr>' + row.map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
+    let html = '<h3>Champion · ' + esc(snapshot.champion) + '</h3><p>Final places with regular-season records</p>' +
+        table(['Place','Coach','Seed','W–L','KOs–Lost','Diff'],snapshot.places.map(p =>
+            [String(p.place),p.coach,String(p.seed),p.wins+'–'+p.losses,p.ko+'–'+p.lost,(p.diff>0?'+':'')+p.diff]));
+    const labels: Record<string,string> = {QF1:'Quarterfinal 1',QF2:'Quarterfinal 2',SF1:'Semifinal 1',SF2:'Semifinal 2',
+        FIFTH:'5th place',THIRD:'3rd place',FINAL:'Final'};
+    const key = (s: string) => s.split('-').pop() || '';
+    for (const stage of ['PLAYOFF','REGULAR']) {
+        const games = snapshot.games.filter(g => g.stage === stage);
+        const order = Object.keys(labels);
+        games.sort((a,b) => stage === 'PLAYOFF' ? order.indexOf(key(a.matchId))-order.indexOf(key(b.matchId)) : a.round-b.round);
+        html += '<h3>' + (stage === 'PLAYOFF' ? 'Playoffs' : 'Regular season') + '</h3>' +
+            table(['Game','Winner','Score','Opponent','Result'],games.map(g => [
+                stage === 'PLAYOFF' ? labels[key(g.matchId)] : 'Round '+g.round,g.winner,
+                '6–'+Math.min(g.firstKO,g.secondKO),g.winner===g.first?g.second:g.first,g.type==='FORFEIT'?'Forfeit':'Played']));
+    }
+    return html;
+}
+const pgArchiveCommands: Chat.ChatCommands = {
+    async pgdraftarchive(target, room, user, connection) {
+        const actor = user.id;
+        const arg = target.trim();
+        const test = arg === '999';
+        const allowed = () => connection.user === user && pgInviteOnline(user,actor) &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice &&
+            (!test || pgAdminAllowed(user,actor,connection));
+        if ((arg && !test) || !allowed()) return this.errorReply('Archive unavailable.');
+        const ticket = {};
+        requests.set(connection,ticket);
+        const season = test ? 999 : SEASON;
+        let body = '';
+        try {
+            const data = await pgRoomAPI('draft_archive',{actorId:actor,archiveSeason:season,adminVerified:test});
+            if (data.ok !== true || data.season !== season) throw new Error('Archive unavailable');
+            if (!test && data.empty === true) body = '<p>No official seasons have been archived yet.</p>';
+            else {
+                const snap = data.snapshot as PgArchiveSnapshot;
+                if (data.test !== test || snap.season !== season) throw new Error('Wrong season');
+                body = pgArchiveView(snap);
+            }
+        } catch {
+            body = '<p>Could not verify the archive. Return to the tournament and try again.</p>';
+        }
+        if (!allowed() || requests.get(connection) !== ticket) return;
+        const back = '<button class="button" name="send" value="/pgdraftrefresh">Back to tournament</button>';
+        const heading = test ? 'Test archive · Season 999 · Admin only' : 'Draft Tournament history';
+        connection.send('>view-' + PAGE + '\n|pagehtml|<div class="pad" style="max-width:800px;margin:auto;padding:16px">' +
+            back + '<h2>' + heading + '</h2>' + body + '<p>' + back + '</p></div>');
+    },
+};
+Object.assign(commands,pgArchiveCommands);
