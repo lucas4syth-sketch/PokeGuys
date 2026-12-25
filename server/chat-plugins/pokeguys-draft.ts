@@ -771,6 +771,7 @@ async function pgStartOfficial(inv: DraftInvitation) {
         });
         if (battleRoom === null && !Rooms.rooms.has(roomid)) return await release();
         if (!battleRoom?.battle || battleRoom.roomid !== roomid) return finish(review);
+        pgTrackRoom(battleRoom.battle, inv, roomid);
         pgInviteDrop(inv);
     } catch {
         // Unknown outcomes require review. Never retry automatically or release an uncertain start.
@@ -958,3 +959,133 @@ const pgInvitationCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands, pgInvitationCommands);
+
+// Step 24V. Only an object returned by our successful reservation and room start is eligible.
+type PgOfficialBattle = import('../room-battle').RoomBattle;
+type PgResultRef = {
+    matchId: string; battleId: string; p1: string; p2: string;
+    voluntaryLoser?: string;
+};
+type PgEndEvent = {
+    matchId: string; battleId: string; p1: string; p2: string;
+    format: string; winner: string; winnerLeft: number; type: 'FORFEIT' | 'NORMAL';
+};
+const pgOfficialRooms = new WeakMap<PgOfficialBattle, PgResultRef>();
+const pgPendingResults = new Map<string, PgEndEvent>();
+
+function pgTrackRoom(battle: PgOfficialBattle, inv: DraftInvitation, battleId: string) {
+    const ref: PgResultRef = {matchId: inv.match, battleId, p1: inv.from, p2: inv.to};
+    const original = battle.forfeitPlayer;
+    // The standard /forfeit command and inactivity timer both set endType to forfeit.
+    // Save only the explicit command's player ID. Keep Showdown's method behavior.
+    battle.forfeitPlayer = function (this: PgOfficialBattle, player, message = '') {
+        const ok = original.call(this, player, message);
+        if (ok && message === ' forfeited.') ref.voluntaryLoser = player.id;
+        return ok;
+    };
+    pgOfficialRooms.set(battle, ref);
+}
+
+function pgResultEvent(
+    ref: PgResultRef, format: string, roomid: string, players: string[], winner: string,
+    endType: string, score: number[] | null
+): PgEndEvent | null {
+    if (format !== 'gen4pokeguysdraft' || roomid !== ref.battleId ||
+        !/^battle-gen4pokeguysdraft-[0-9]+$/.test(roomid) || !/^D1-[a-zA-Z0-9_-]{1,150}$/.test(ref.matchId) ||
+        players.length !== 2 || players[0] !== ref.p1 || players[1] !== ref.p2 ||
+        ref.p1 === ref.p2 || !players.includes(winner) || !Array.isArray(score) || score.length !== 2 ||
+        !score.every(n => Number.isInteger(n) && n >= 0 && n <= 6)) return null;
+    const win = winner === ref.p1 ? 0 : 1;
+    if (score[win] < 1) return null;
+    if (endType === 'forfeit') {
+        if (ref.voluntaryLoser !== players[1 - win]) return null;
+    } else if (endType !== 'normal' || ref.voluntaryLoser || score[1 - win] !== 0) {
+        return null;
+    }
+    return {
+        matchId: ref.matchId, battleId: ref.battleId, p1: ref.p1, p2: ref.p2, format,
+        winner, winnerLeft: score[win], type: endType === 'forfeit' ? 'FORFEIT' : 'NORMAL',
+    };
+}
+
+function pgResultNotice(ref: PgResultRef, message: string) {
+    for (const id of [ref.p1, ref.p2]) {
+        const coach = Users.getExact(id);
+        if (coach && pgInviteOnline(coach, id)) coach.popup(message);
+    }
+}
+
+const pgResultSending = new Set<string>();
+async function pgSendResult(event: PgEndEvent) {
+    const id = event.battleId;
+    if (pgResultSending.has(id)) return false;
+    pgResultSending.add(id);
+    let saved = false;
+    try {
+        const result = await pgRoomAPI('draft_result', {...event});
+        saved = result.ok === true && result.season === SEASON && result.matchId === event.matchId &&
+            result.battleId === id && typeof result.alreadyRecorded === 'boolean';
+    } catch {
+        // An uncertain response can be reconciled by resending only the same immutable event.
+    } finally {
+        pgResultSending.delete(id);
+    }
+    if (saved) {
+        pgPendingResults.delete(id);
+        pgResultNotice(event, 'Draft result recorded. ' + event.winner + ' won 6–' +
+            (6 - event.winnerLeft) + '. Refresh Draft Tournament for standings.');
+    } else {
+        pgPendingResults.set(id, event);
+        console.warn('[Draft] Unconfirmed result', event.matchId, id, event.winner, event.type, event.winnerLeft);
+        pgResultNotice(event, 'Result unconfirmed. Contact the organizer with ' + id + '. Do not replay the match.');
+    }
+    return saved;
+}
+
+function pgOfficialEnd(battle: PgOfficialBattle, winner: ID, players: ID[]) {
+    const ref = pgOfficialRooms.get(battle);
+    if (!ref) return;
+    pgOfficialRooms.delete(battle);
+    const event = pgResultEvent(ref, battle.format, battle.roomid, players, winner, battle.endType, battle.score);
+    if (!event) {
+        console.warn('[Draft] Review required', ref.matchId, ref.battleId, battle.endType);
+        pgResultNotice(ref, 'Result requires organizer review. Keep the replay for ' + ref.battleId + '.');
+        return;
+    }
+    void pgSendResult(Object.freeze(event));
+}
+Object.assign(handlers, {onBattleEnd: pgOfficialEnd});
+
+const pgResultCommands: Chat.ChatCommands = {
+    async pgdraftresulthealth(target, room, user) {
+        this.checkCan('lockdown');
+        try {
+            const ref = {matchId: 'D1-probe', battleId: 'battle-gen4pokeguysdraft-1', p1: 'demoa', p2: 'demob'};
+            const sample = (end: string, score: number[], loser?: string, fmt = 'gen4pokeguysdraft') =>
+                pgResultEvent({...ref, voluntaryLoser: loser}, fmt, ref.battleId, [ref.p1, ref.p2], ref.p2, end, score);
+            if (sample('normal', [0, 2])?.winnerLeft !== 2 ||
+                sample('forfeit', [0, 3], ref.p1)?.type !== 'FORFEIT' ||
+                sample('forfeit', [0, 3]) || sample('forced', [0, 2]) ||
+                sample('normal', [0, 2], undefined, 'gen4pokeguyssingles')) {
+                return this.errorReply('Local scoring checks failed.');
+            }
+            const probe = await pgRoomAPI('draft_result_probe', {actorId: user.id});
+            if (probe.ok !== true || probe.version !== '24T' || probe.writer !== true) {
+                return this.errorReply('Check the 24T deployment and Sheets service.');
+            }
+            this.sendReply('Draft scoring checks passed. API 24T connected. No result submitted.');
+        } catch {
+            this.errorReply('Result API unavailable. Check the deployment.');
+        }
+    },
+    async pgdraftresultretry(target, room, user) {
+        this.checkCan('lockdown');
+        const id = target.trim();
+        if (!id) return this.sendReply('Unconfirmed rooms this session: ' + (Array.from(pgPendingResults.keys()).join(', ') || 'none'));
+        const event = pgPendingResults.get(id);
+        if (!event || pgResultSending.has(id)) return this.errorReply('No pending result available for that room.');
+        const saved = await pgSendResult(event);
+        this.sendReply(saved ? 'Draft result confirmed.' : 'Still unconfirmed. Review the match before retrying.');
+    },
+};
+Object.assign(commands, pgResultCommands);
