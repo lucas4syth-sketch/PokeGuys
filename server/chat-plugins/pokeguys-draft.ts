@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 24W
+// PokeGuys Draft | Full server plugin | Step 25A
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -214,7 +214,7 @@ function checkDraftRoster(owned: string[], target: string) {
     return 'All nine species match your roster. Nothing saved.';
 }
 
-async function loadDraft(user: User, connection: Connection, preview?: string) {
+async function loadDraft(user: User, connection: Connection, preview?: string, expandingAdmin = false) {
     const ticket = {};
     requests.set(connection, ticket);
     const actorId = user.id;
@@ -244,7 +244,8 @@ async function loadDraft(user: User, connection: Connection, preview?: string) {
                     '</strong></div>' + html;
             }
         } else if (data.error === 'Not a participant in this season.' || data.error === 'Coach account required.') {
-            html = frame('<p>This account isn’t a Season 1 coach.</p>' + catalogue);
+            html = frame('<p>This account isn’t a Season 1 coach. You can still accept a practice invitation.</p>' +
+                '<p>Stay signed in. After the organizer sends the invitation, click Refresh.</p>' + refresh + ' ' + catalogue);
         } else if (data.error?.startsWith('Registration paused until trade ownership')) {
             html = frame('<p>Registration is paused while trades are reconciled.</p>' + refresh);
         } else {
@@ -255,7 +256,8 @@ async function loadDraft(user: User, connection: Connection, preview?: string) {
     }
     if (requests.get(connection) !== ticket || connection.user !== user || user.id !== actorId ||
         !user.named || !user.registered || !connection.openPages?.has(PAGE)) return;
-    return html;
+    if (pgInviteCurrent(actorId)?.practice) return pgPracticePage(actorId);
+    return !expandingAdmin && pgAdminAllowed(user, actorId, connection) ? html + pgAdminBox() : html;
 }
 
 export const pages: Chat.PageTable = {
@@ -323,6 +325,7 @@ export const commands: Chat.ChatCommands = {
             !user.registered ||
             !connection.openPages?.has(PAGE)) return;
 
+        if (pgAdminAllowed(user, actorId, connection)) html += pgAdminBox();
         connection.send(
             '>view-' + PAGE + '\n|pagehtml|' + html
         );
@@ -839,6 +842,7 @@ const pgInvitationCommands: Chat.ChatCommands = {
             inv.token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
             inv.until = Date.now() + 180000;
             setTimeout(() => pgInviteDrop(inv), 180000);
+            pgPushPractice(inv);
             return pgRoomNotify(inv, 'Practice teams accepted. Refresh Draft Tournament and click Ready for practice within three minutes.');
         }
         inv.checking = true;
@@ -1164,7 +1168,31 @@ function pgPracticeStart(inv: DraftInvitation) {
     }
 }
 
+function pgPushPractice(inv: DraftInvitation) {
+    if (!inv.practice) return;
+    for (const player of [inv.sender, inv.recipient]) {
+        if (pgInviteCurrent(player.id) !== inv) continue;
+        for (const conn of player.connections) {
+            if (conn.user !== player || !conn.openPages?.has(PAGE)) continue;
+            // Prevent earlier registration requests from replacing the practice picker.
+            requests.delete(conn);
+            conn.send('>view-' + PAGE + '\n|title|' + title + '\n|pagehtml|' + pgPracticePage(player.id));
+        }
+    }
+}
+
 const pgPracticeCommands: Chat.ChatCommands = {
+    pgdraftpracticestatus(target, room, user, connection) {
+        const inv = pgInviteCurrent(user.id);
+        if (connection.user !== user || !inv?.practice) {
+            return this.sendReply('No active practice invitation. Stay signed in and ask the organizer to invite you.');
+        }
+        if (!connection.openPages?.has(PAGE)) {
+            return this.sendReply('Practice invitation active. Type /join view-pokeguysdraft in the lobby.');
+        }
+        pgPushPractice(inv);
+        this.sendReply('Practice invitation active. Open your Draft Tournament tab.');
+    },
     pgdraftpractice(target, room, user) {
         this.checkCan('lockdown');
         const from = user.id;
@@ -1184,8 +1212,75 @@ const pgPracticeCommands: Chat.ChatCommands = {
         pgInvites.set(from, inv);
         pgInvites.set(to, inv);
         setTimeout(() => { if (!inv.ready) pgInviteDrop(inv); }, 600000);
+        pgPushPractice(inv);
         pgRoomNotify(inv, 'Practice only. ' + from + ' vs ' + to +
             '. Open or refresh Draft Tournament. Select nine and click Check Battle Team within ten minutes. Both players must confirm Ready for practice.');
     },
 };
 Object.assign(commands, pgPracticeCommands);
+
+
+// Step 25A. Check the live server session before fetching or displaying admin data.
+function pgAdminAllowed(user: User, actor: string, connection: Connection) {
+    return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
+}
+function pgAdminBox(body = '') {
+    return '<div class="pad" style="max-width:800px;margin:auto;padding:0 16px 16px">' +
+        '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Tournament administration</h2>' +
+        '<button class="button" name="send" value="/pgdraftadmin">' +
+        (body ? 'Refresh admin status' : 'View admin status') + '</button>' +
+        body + '</div></div>';
+}
+type PgAdminData = {
+    ok: boolean; season: number; phase: string; submitted: number; started: boolean;
+    coaches: {id: string; owned?: number; saved?: number; locked?: boolean; review?: boolean}[];
+    active: {matchId: string; first: string; second: string}[];
+    blockers: string[]; status: string; regularDone: number; playoffDone: number;
+};
+function pgAdminDetails(data: PgAdminData) {
+    if (data.ok !== true || data.season !== SEASON) throw new Error('Admin status unavailable');
+    const count = (n: number | undefined, max: number) => {
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > max) throw new Error('Invalid count');
+        return String(n);
+    };
+    const rows = data.coaches.map(c => {
+        const status = c.review ? 'Review needed' : c.saved === 9 ? (c.locked ? 'Locked' : 'Submitted') : 'Pending';
+        return '<tr><td>' + escapeText(c.id) + '</td><td>' + (c.review ? '—' : count(c.owned, 9) + '/9') +
+            '</td><td>' + status + '</td></tr>';
+    }).join('');
+    const games = data.active.map(g => '<li>' + escapeText(g.matchId) + ' · ' +
+        escapeText(g.first) + ' vs ' + escapeText(g.second) + '</li>').join('');
+    const launch = data.started ? '<p>Schedule · ' + escapeText(data.status.replace(/_/g, ' ')) + '</p>' :
+        '<h3>Launch checklist</h3>' + (data.blockers.length ?
+            '<ul>' + data.blockers.map(b => '<li>' + escapeText(b) + '</li>').join('') + '</ul>' :
+            '<p>All six teams submitted. Final checks required before starting.</p>');
+    return '<p><strong>Season 1 · ' + escapeText(data.phase.replace(/_/g, ' ')) + '</strong> · ' +
+        count(data.submitted, 6) + '/6 submitted</p><table style="width:100%;text-align:left">' +
+        '<thead><tr><th>Coach</th><th>Owned</th><th>Registration</th></tr></thead><tbody>' + rows +
+        '</tbody></table>' + launch + '<h3>Matches in progress</h3>' +
+        (games ? '<ul>' + games + '</ul>' : '<p>No matches in progress.</p>') +
+        '<p>Completed · Regular season ' + count(data.regularDone, 15) + '/15 · Playoffs ' +
+        count(data.playoffDone, 7) + '/7</p>';
+}
+const pgAdminCommands: Chat.ChatCommands = {
+    async pgdraftadmin(target, room, user, connection) {
+        const actor = user.id;
+        const allowed = () => pgAdminAllowed(user, actor, connection) &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
+        if (!allowed() || target.trim()) return this.errorReply('Open Draft Tournament as an administrator.');
+        const page = loadDraft(user, connection, undefined, true);
+        const pageTicket = requests.get(connection);
+        let body: string;
+        try {
+            const data = await pgRoomAPI('draft_admin_status', {actorId: actor, adminVerified: true});
+            body = pgAdminDetails(data as unknown as PgAdminData);
+        } catch {
+            body = '<p>Admin status unavailable. Check the API deployment and refresh.</p>';
+        }
+        const html = await page;
+        if (!html || requests.get(connection) !== pageTicket || !allowed()) return;
+        connection.send('>view-' + PAGE + '\n|title|' + title + '\n|pagehtml|' +
+            html + pgAdminBox(body));
+    },
+};
+Object.assign(commands, pgAdminCommands);
