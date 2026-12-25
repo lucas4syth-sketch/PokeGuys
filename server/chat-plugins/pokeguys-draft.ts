@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25C
+// PokeGuys Draft | Full server plugin | Step 25E
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1220,7 +1220,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25C. Check the live server session before fetching or displaying admin data.
+// Step 25E. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1235,7 +1235,7 @@ type PgAdminData = {
     ok: boolean; season: number; phase: string; submitted: number; started: boolean;
     coaches: {id: string; owned?: number; saved?: number; locked?: boolean; review?: boolean}[];
     active: {matchId: string; first: string; second: string}[];
-    registrationBlock?: string; blockers: string[]; status: string; regularDone: number; playoffDone: number;
+    launchReady?: boolean; registrationBlock?: string; blockers: string[]; status: string; regularDone: number; playoffDone: number;
 };
 function pgAdminDetails(data: PgAdminData) {
     if (data.ok !== true || data.season !== SEASON) throw new Error('Admin status unavailable');
@@ -1258,6 +1258,8 @@ function pgAdminDetails(data: PgAdminData) {
     const launch = data.started ? '<p>Schedule · ' + escapeText(data.status.replace(/_/g, ' ')) + '</p>' :
         '<h3>Launch checklist</h3>' + (data.blockers.length ?
             '<ul>' + data.blockers.map(b => '<li>' + escapeText(b) + '</li>').join('') + '</ul>' :
+            data.phase === 'REGISTRATION' && data.launchReady === true ?
+                '<p><button class="button" name="send" value="/pgdraftlaunch">Start Tournament</button></p>' :
             '<p>All six teams submitted. Final checks required before starting.</p>');
     return '<p><strong>Season 1 · ' + escapeText(data.phase.replace(/_/g, ' ')) + '</strong> · ' +
         count(data.submitted, 6) + '/6 submitted</p><table style="width:100%;text-align:left">' +
@@ -1342,3 +1344,56 @@ const pgRegistrationCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands, pgRegistrationCommands);
+
+const pgLaunchConfirm = new WeakMap<Connection, {actor: string; token: string; expires: number}>();
+const pgLaunchCommands: Chat.ChatCommands = {
+    async pgdraftlaunch(target, room, user, connection) {
+        const actor = user.id;
+        const allowed = () => pgAdminAllowed(user, actor, connection) &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
+        if (!allowed()) return this.errorReply('Administrator access required.');
+        const prior = pgLaunchConfirm.get(connection);
+        pgLaunchConfirm.delete(connection);
+        const arg = target.trim();
+        if (!arg) {
+            const ticket = {};
+            requests.set(connection, ticket);
+            try {
+                const data = await pgRoomAPI('draft_admin_status', {actorId: actor, adminVerified: true});
+                if (!allowed() || requests.get(connection) !== ticket) return;
+                if (data.ok !== true || data.season !== 1 || data.phase !== 'REGISTRATION' || data.launchReady !== true) {
+                    return this.errorReply('Tournament launch is unavailable. Refresh admin status.');
+                }
+                const token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
+                pgLaunchConfirm.set(connection, {actor, token, expires: Date.now() + 60000});
+                const prompt = '<h2>Start the Season 1 Draft Tournament?</h2><p>This locks all six registered teams and makes all 15 matches available immediately. Coaches can still change held items and team order.</p>' +
+                    '<button class="button" name="send" value="/pgdraftlaunch ' + token + '">Confirm tournament start</button> ' +
+                    '<button class="button" name="send" value="/pgdraftlaunch cancel">Cancel</button>';
+                connection.send('>view-' + PAGE + '\n|pagehtml|' + frame(prompt));
+            } catch {
+                if (allowed()) return this.errorReply('Could not check tournament readiness. Refresh the page.');
+            }
+            return;
+        }
+        if (arg === 'cancel') return pgInviteRefresh(user, connection);
+        if (!prior || prior.actor !== actor || prior.token !== arg || Date.now() >= prior.expires) {
+            return this.errorReply('Confirmation expired. Refresh admin status.');
+        }
+        let message = 'Launch was not confirmed. Check admin status before retrying.';
+        try {
+            const result = await pgRoomAPI('draft_launch', {
+                actorId: actor, adminVerified: true, confirmation: 'LAUNCH_SEASON_1',
+            });
+            if (result.ok === true && result.season === 1 && result.phase === 'ROUND_ROBIN') {
+                message = 'Season 1 started. All 15 matches are available.';
+            }
+        } catch {
+            // The response may have been lost. Read the phase before any further action.
+        }
+        if (allowed()) {
+            connection.send('|popup|' + message);
+            await pgInviteRefresh(user, connection);
+        }
+    },
+};
+Object.assign(commands, pgLaunchCommands);
