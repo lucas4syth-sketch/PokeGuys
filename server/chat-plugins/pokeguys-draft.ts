@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25M
+// PokeGuys Draft | Full server plugin | Step 25O
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1222,7 +1222,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25M. Check the live server session before fetching or displaying admin data.
+// Step 25O. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1579,25 +1579,133 @@ type PgArchiveSnapshot = {
     games: {matchId:string; stage:string; round:number; first:string; second:string; winner:string;
         firstKO:number; secondKO:number; type:string}[];
 };
-function pgArchiveView(snapshot: PgArchiveSnapshot) {
-    const esc = (value: unknown) => escapeText(String(value));
-    const table = (head: string[], rows: string[][]) => '<div style="overflow-x:auto"><table style="width:100%;text-align:left">' +
-        '<thead><tr>' + head.map(v => '<th>' + esc(v) + '</th>').join('') + '</tr></thead><tbody>' +
-        rows.map(row => '<tr>' + row.map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
-    let html = '<h3>Champion · ' + esc(snapshot.champion) + '</h3><p>Final places with regular-season records</p>' +
+// 25O. Only use this generator for the authenticated Season 999 preview.
+// Totals from the archive stay separate from illustrative battle data.
+function pgSampleStats(snapshot: PgArchiveSnapshot) {
+    if (snapshot.season !== 999 || snapshot.places.length !== 6 || snapshot.games.length !== 22) {
+        throw new Error('Expected test archive');
+    }
+    const rosters = [
+        'Scizor Togekiss Rhyperior Ludicolo Bronzong Milotic Gallade Donphan Yanmega',
+        'Gengar Starmie Snorlax Heracross Aerodactyl Flareon Vaporeon Machamp Dugtrio',
+        'Gyarados Mamoswine Skarmory Weavile Jolteon Tentacruel Breloom Espeon Steelix',
+        'Metagross Infernape Kingdra Lanturn Crobat Blissey Umbreon Nidoqueen Froslass',
+        'Flygon Empoleon Arcanine Gliscor Roserade Porygon-Z Miltank Spiritomb Hitmontop',
+        'Swampert Lucario Alakazam Forretress Dragonite Slowbro Azumarill Magnezone Leafeon',
+    ];
+    let state = 999;
+    const pick = (n: number) => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 4294967296 * n);
+    };
+    const coaches = snapshot.places.map((p,i) => ({
+        name:p.coach, games:0, wins:0, kills:0, lost:0, damage:0, taken:0,
+        mons:rosters[i].split(' ').map(name => ({name, games:0, wins:0, kills:0, deaths:0, damage:0, taken:0})),
+    }));
+    const matches = new Map<string,{turns:number; seconds:number; first:number; second:number}>();
+    for (const g of snapshot.games) {
+        const sides = [g.first,g.second].map((name,i) => {
+            const coach = coaches.find(c => c.name === name);
+            if (!coach) throw new Error('Unknown coach');
+            const won = name === g.winner;
+            coach.games++;
+            if (won) coach.wins++;
+            coach.kills += i === 0 ? g.firstKO : g.secondKO;
+            coach.lost += i === 0 ? g.secondKO : g.firstKO;
+            const pool = coach.mons.slice();
+            const team = Array.from({length:6},() => pool.splice(pick(pool.length),1)[0]);
+            for (const m of team) {
+                m.games++;
+                if (won) m.wins++;
+            }
+            return {coach,team};
+        });
+        const damage = [0,0];
+        // Simulate one side losing HP. Only direct finishing blows earn individual KOs.
+        for (let i = 0; i < 2; i++) {
+            const from = sides[i], to = sides[1-i];
+            const credited = i === 0 ? g.firstKO : g.secondKO;
+            const deaths = g.type === 'FORFEIT' && credited === 6 ? 4 : credited;
+            for (let j = 0; j < 6; j++) {
+                const target = to.team[j];
+                const hp = 260 + pick(145);
+                const lost = j < deaths ? hp + (pick(4) === 0 ? pick(140) : 0) : pick(hp);
+                const attacker = from.team[pick(6)];
+                const assist = pick(Math.floor(lost / 2) + 1);
+                from.team[pick(6)].damage += assist;
+                attacker.damage += lost - assist;
+                target.taken += lost;
+                if (j < deaths) {
+                    target.deaths++;
+                    if (pick(5) !== 0) attacker.kills++;
+                }
+                damage[i] += lost;
+            }
+            from.coach.damage += damage[i];
+            to.coach.taken += damage[i];
+        }
+        const turns = 12 + pick(g.type === 'FORFEIT' ? 12 : 35);
+        matches.set(g.matchId,{turns,seconds:turns*(12+pick(17))+pick(60),first:damage[0],second:damage[1]});
+    }
+    return {coaches,matches};
+}
+function pgArchiveView(snapshot: PgArchiveSnapshot, test = false) {
+    const sample = test && snapshot.season === 999 ? pgSampleStats(snapshot) : null;
+    const esc = (v: unknown) => escapeText(String(v));
+    const num = (v: number) => v.toLocaleString('en-US');
+    const clock = (n: number) => Math.floor(n/60) + ':' + String(n%60).padStart(2,'0');
+    const table = (head:string[], rows:(string|number)[][]) =>
+        '<div style="overflow-x:auto"><table style="width:100%;text-align:left;white-space:nowrap;border-collapse:collapse">' +
+        '<thead><tr>' + head.map(v=>'<th style="padding:5px 8px">'+esc(v)+'</th>').join('') + '</tr></thead><tbody>' +
+        rows.map((row,i)=>'<tr'+(i%2?' style="background:rgba(100,130,160,0.09)"':'')+'>'+
+            row.map(v=>'<td style="padding:5px 8px">'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+    let html = '<h3>Champion · '+esc(snapshot.champion)+'</h3>';
+    if (sample) html += '<div class="infobox" style="padding:10px"><strong>Season 999 · Sample battle stats</strong>' +
+        '<br />Placements, wins and team KOs come from the test archive. Rosters, individual stats, raw HP, turns and times are simulated.</div>';
+    html += '<h3>Final places · Regular-season records</h3>' +
         table(['Place','Coach','Seed','W–L','KOs–Lost','Diff'],snapshot.places.map(p =>
-            [String(p.place),p.coach,String(p.seed),p.wins+'–'+p.losses,p.ko+'–'+p.lost,(p.diff>0?'+':'')+p.diff]));
+            [p.place,p.coach,p.seed,p.wins+'–'+p.losses,p.ko+'–'+p.lost,(p.diff>0?'+':'')+p.diff]));
+    const totals = snapshot.places.map((p,i) => {
+        const games = snapshot.games.filter(g=>g.first===p.coach || g.second===p.coach);
+        const wins = games.filter(g=>g.winner===p.coach).length;
+        const kills = games.reduce((n,g)=>n+(g.first===p.coach?g.firstKO:g.secondKO),0);
+        const lost = games.reduce((n,g)=>n+(g.first===p.coach?g.secondKO:g.firstKO),0);
+        const c = sample?.coaches[i];
+        return [p.coach,games.length,wins,games.length-wins,kills,lost,...(c?[num(c.damage),num(c.taken)]:[])];
+    });
+    html += '<h3>Tournament totals</h3><p>Regular season and playoffs combined. Team KOs include forfeit adjustments.</p>' +
+        table(['Coach','Games','Wins','Losses','KOs','Lost',...(sample?['HP for','HP against']:[])],totals);
+    if (sample) {
+        const all = Array.from(sample.matches.values());
+        html += '<p><strong>Sample averages</strong> · '+(all.reduce((n,m)=>n+m.turns,0)/all.length).toFixed(1)+
+            ' turns · '+clock(Math.round(all.reduce((n,m)=>n+m.seconds,0)/all.length))+' per battle</p>' +
+            '<h3>Pokémon stats · Sample</h3><p>Select a coach to see all nine. Games and win rate count appearances in the chosen six. ' +
+            'Only direct attacks earn individual KOs. K/D shows a dash when there are no deaths. Damage is measured in raw HP.</p>';
+        for (const c of sample.coaches) {
+            const sorted = c.mons.slice().sort((a,b)=>b.kills-a.kills || b.damage-a.damage);
+            html += '<details style="margin:8px 0"><summary style="cursor:pointer;padding:6px"><strong>'+esc(c.name)+
+                '</strong> · '+esc(sorted[0].name)+' leads with '+sorted[0].kills+' KOs</summary>'+
+                table(['Pokémon','Games','KOs','Deaths','K/D','HP dealt','HP taken','Win %'],sorted.map(m=>
+                    [m.name,m.games,m.kills,m.deaths,m.deaths?(m.kills/m.deaths).toFixed(2):'—',
+                        num(m.damage),num(m.taken),m.games?(100*m.wins/m.games).toFixed(1)+'%':'—']))+'</details>';
+        }
+        html += '<p>Match tables show sample HP dealt by the winner and opponent. Time includes decisions and uses minutes and seconds.</p>';
+    }
     const labels: Record<string,string> = {QF1:'Quarterfinal 1',QF2:'Quarterfinal 2',SF1:'Semifinal 1',SF2:'Semifinal 2',
         FIFTH:'5th place',THIRD:'3rd place',FINAL:'Final'};
-    const key = (s: string) => s.split('-').pop() || '';
+    const key = (s:string) => s.split('-').pop() || '';
     for (const stage of ['PLAYOFF','REGULAR']) {
-        const games = snapshot.games.filter(g => g.stage === stage);
+        const games = snapshot.games.filter(g=>g.stage===stage);
         const order = Object.keys(labels);
-        games.sort((a,b) => stage === 'PLAYOFF' ? order.indexOf(key(a.matchId))-order.indexOf(key(b.matchId)) : a.round-b.round);
-        html += '<h3>' + (stage === 'PLAYOFF' ? 'Playoffs' : 'Regular season') + '</h3>' +
-            table(['Game','Winner','Score','Opponent','Result'],games.map(g => [
-                stage === 'PLAYOFF' ? labels[key(g.matchId)] : 'Round '+g.round,g.winner,
-                '6–'+Math.min(g.firstKO,g.secondKO),g.winner===g.first?g.second:g.first,g.type==='FORFEIT'?'Forfeit':'Played']));
+        games.sort((a,b)=>stage==='PLAYOFF'?order.indexOf(key(a.matchId))-order.indexOf(key(b.matchId)):a.round-b.round);
+        html += '<h3>'+(stage==='PLAYOFF'?'Playoffs':'Regular season')+'</h3>'+
+            table(['Game','Winner','Score','Opponent','Result',...(sample?['Turns','Time','Winner HP dealt','Opp. HP dealt']:[])],games.map(g=>{
+                const m = sample?.matches.get(g.matchId);
+                const first = g.winner===g.first;
+                return [stage==='PLAYOFF'?labels[key(g.matchId)]:'Round '+g.round,g.winner,
+                    '6–'+Math.min(g.firstKO,g.secondKO),first?g.second:g.first,g.type==='FORFEIT'?'Forfeit':'Played',
+                    ...(m?[m.turns,clock(m.seconds),num(first?m.first:m.second),num(first?m.second:m.first)]:[])];
+            }));
     }
     return html;
 }
@@ -1621,7 +1729,7 @@ const pgArchiveCommands: Chat.ChatCommands = {
             else {
                 const snap = data.snapshot as PgArchiveSnapshot;
                 if (data.test !== test || snap.season !== season) throw new Error('Wrong season');
-                body = pgArchiveView(snap);
+                body = pgArchiveView(snap,test);
             }
         } catch {
             body = '<p>Could not verify the archive. Return to the tournament and try again.</p>';
