@@ -1,7 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// New file: server/chat-plugins/pokeguys-draft.ts
-// Season 1 private dashboard. The sole API action here is draft_mine.
+// PokeGuys Draft | Full server plugin | Step 24W
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -63,7 +62,7 @@ function renderDraft(r: Registration, name: string) {
         '<p>Registration: <strong>' + status + '</strong> · ' + saved.size + '/9 sets saved</p>' +
         (note ? '<p>' + note + '</p>' : '') + '</div>' +
         '<div class="pokeguys-draft-picker"></div>' +
-'<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Your private roster · ' +
+        '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Your private roster · ' +
         r.owned.length + '/9 Pokémon</h2>' +
         (rows ? '<table style="width:100%;text-align:left"><thead><tr><th>Pokémon</th>' +
             '<th>Registration</th></tr></thead><tbody>' + rows + '</tbody></table>' :
@@ -222,6 +221,7 @@ async function loadDraft(user: User, connection: Connection, preview?: string) {
     if (!user.named || !user.registered || connection.user !== user) {
         return frame('<p>Sign in to PokeGuys, then reopen this page.</p>');
     }
+    if (pgInviteCurrent(actorId)?.practice) return pgPracticePage(actorId);
     const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
     const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
     if (!url || !secret) return frame('<p>Auction API configuration is missing.</p>');
@@ -235,14 +235,14 @@ async function loadDraft(user: User, connection: Connection, preview?: string) {
         if (!response.ok) throw new Error('Request failed');
         const data = await response.json() as {ok: boolean; registration?: Registration; error?: string};
         if (data.ok === true && data.registration) {
-           html = renderDraft(data.registration, user.name)
-    + await pgDraftBoard(actorId);
+            html = renderDraft(data.registration, user.name)
+                + await pgDraftBoard(actorId);
 
-if (preview !== undefined) {
-    html = '<div class="infobox"><strong>' +
-        escapeText(checkDraftRoster(data.registration.owned, preview)) +
-        '</strong></div>' + html;
-}
+            if (preview !== undefined) {
+                html = '<div class="infobox"><strong>' +
+                    escapeText(checkDraftRoster(data.registration.owned, preview)) +
+                    '</strong></div>' + html;
+            }
         } else if (data.error === 'Not a participant in this season.' || data.error === 'Coach account required.') {
             html = frame('<p>This account isn’t a Season 1 coach.</p>' + catalogue);
         } else if (data.error?.startsWith('Registration paused until trade ownership')) {
@@ -267,7 +267,7 @@ export const pages: Chat.PageTable = {
 };
 
 export const commands: Chat.ChatCommands = {
-	    async pgdraftsubmit(target, room, user, connection) {
+    async pgdraftsubmit(target, room, user, connection) {
         if (!user.named || !user.registered) {
             return this.errorReply('Please sign in first.');
         }
@@ -276,6 +276,9 @@ export const commands: Chat.ChatCommands = {
             return this.errorReply('Open the Draft Tournament page first.');
         }
 
+        if (pgInviteCurrent(user.id)?.practice) {
+            return this.errorReply('Practice only. Use Check Battle Team. No registration saved.');
+        }
         if (!target || target.length > 60000) {
             return this.errorReply('Invalid team submission.');
         }
@@ -297,7 +300,7 @@ export const commands: Chat.ChatCommands = {
                 '</strong><p>You can edit and resubmit your team ' +
                 'until the tournament begins.</p></div>' +
                 renderDraft(registration, user.name)
-    + await pgDraftBoard(actorId);
+                + await pgDraftBoard(actorId);
 
         } catch (error) {
             if (requests.get(connection) !== ticket ||
@@ -324,7 +327,7 @@ export const commands: Chat.ChatCommands = {
             '>view-' + PAGE + '\n|pagehtml|' + html
         );
     },
-	    pgdrafttest(target, room, user) {
+    pgdrafttest(target, room, user) {
         this.checkCan('lockdown');
 
         const team = Teams.import(`
@@ -404,7 +407,7 @@ Jolly Nature
             );
         }
     },
-	    pgdrafthealth(target, room, user) {
+    pgdrafthealth(target, room, user) {
         this.checkCan('lockdown');
 
         const format = Dex.formats.get('gen4pokeguysdraft');
@@ -423,7 +426,7 @@ Jolly Nature
             'Selected team size: ' + rules.pickedTeamSize
         );
     },
-	    async pgdraftcheck(target, room, user, connection) {
+    async pgdraftcheck(target, room, user, connection) {
         if (!connection.openPages?.has(PAGE)) {
             return this.errorReply('Open the Draft Tournament page first.');
         }
@@ -458,6 +461,7 @@ export const handlers = {
         }
     },
 };
+
 type PgBoardGame = {
     id: string;
     player1: string | null;
@@ -585,6 +589,7 @@ function pgRenderBoard(b: PgBoard, actor: string): string {
 // Step 24P. Invitation state is private to this server process.
 // Official starts require both Ready confirmations. Results are handled separately.
 type DraftInvitation = {
+    practice?: boolean;
     from: string; to: string; sender: User; recipient: User;
     packed?: Map<string, string>; ready?: Set<string>; starting?: boolean;
     selections?: Map<string, ReturnType<typeof validateDraftTeam>>;
@@ -626,6 +631,14 @@ function pgInviteButton(action: string, label: string) {
 function pgInviteControls(actor: string) {
     const inv = pgInviteCurrent(actor);
     if (!inv) return '';
+    if (inv.practice) {
+        const other = actor === inv.from ? inv.to : inv.from;
+        const status = inv.ready ? (inv.ready.has(actor) ? 'Waiting for your opponent.' :
+            pgInviteButton('ready ' + inv.token, 'Ready for practice')) :
+            (inv.selections?.has(actor) ? 'Team checked. Waiting for the other player.' : 'Choose nine below.');
+        return '<p>Practice with <strong>' + escapeText(other) + '</strong>. ' + status + ' ' +
+            pgInviteButton('leave ' + inv.token, 'Cancel practice') + '</p>';
+    }
     if (inv.selections) {
         const other = actor === inv.from ? inv.to : inv.from;
         if (inv.starting) return '<p>Starting official battle…</p>';
@@ -728,6 +741,7 @@ function pgRoomNotify(inv: DraftInvitation, message: string) {
 }
 
 async function pgStartOfficial(inv: DraftInvitation) {
+    if (inv.practice) return;
     const finish = (message: string) => {
         pgInviteDrop(inv);
         pgRoomNotify(inv, message);
@@ -820,6 +834,13 @@ const pgInvitationCommands: Chat.ChatCommands = {
         const firstTeam = inv.selections.get(inv.from);
         const secondTeam = inv.selections.get(inv.to);
         if (!firstTeam || !secondTeam) return reply('Team received privately. Waiting for the other coach.');
+        if (inv.practice) {
+            inv.ready = new Set<string>();
+            inv.token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
+            inv.until = Date.now() + 180000;
+            setTimeout(() => pgInviteDrop(inv), 180000);
+            return pgRoomNotify(inv, 'Practice teams accepted. Refresh Draft Tournament and click Ready for practice within three minutes.');
+        }
         inv.checking = true;
         let message = 'Team check unavailable. Refresh and challenge again.';
         try {
@@ -865,6 +886,7 @@ const pgInvitationCommands: Chat.ChatCommands = {
             if (inv.ready.size < 2) return reply('Ready confirmed. Waiting for the other coach.');
             inv.starting = true;
             inv.until = Date.now() + 60000;
+            if (inv.practice) return pgPracticeStart(inv);
             return pgStartOfficial(inv);
         }
         if (verb === 'leave') {
@@ -970,6 +992,7 @@ type PgEndEvent = {
     matchId: string; battleId: string; p1: string; p2: string;
     format: string; winner: string; winnerLeft: number; type: 'FORFEIT' | 'NORMAL';
 };
+const pgPracticeRooms = new WeakMap<PgOfficialBattle, PgResultRef>();
 const pgOfficialRooms = new WeakMap<PgOfficialBattle, PgResultRef>();
 const pgPendingResults = new Map<string, PgEndEvent>();
 
@@ -983,7 +1006,8 @@ function pgTrackRoom(battle: PgOfficialBattle, inv: DraftInvitation, battleId: s
         if (ok && message === ' forfeited.') ref.voluntaryLoser = player.id;
         return ok;
     };
-    pgOfficialRooms.set(battle, ref);
+    if (inv.practice) pgPracticeRooms.set(battle, ref);
+    else pgOfficialRooms.set(battle, ref);
 }
 
 function pgResultEvent(
@@ -991,7 +1015,7 @@ function pgResultEvent(
     endType: string, score: number[] | null
 ): PgEndEvent | null {
     if (format !== 'gen4pokeguysdraft' || roomid !== ref.battleId ||
-        !/^battle-gen4pokeguysdraft-[0-9]+$/.test(roomid) || !/^D1-[a-zA-Z0-9_-]{1,150}$/.test(ref.matchId) ||
+        !/^battle-gen4pokeguysdraft-[0-9]+$/.test(roomid) || (ref.matchId !== 'Practice' && !/^D1-[a-zA-Z0-9_-]{1,150}$/.test(ref.matchId)) ||
         players.length !== 2 || players[0] !== ref.p1 || players[1] !== ref.p2 ||
         ref.p1 === ref.p2 || !players.includes(winner) || !Array.isArray(score) || score.length !== 2 ||
         !score.every(n => Number.isInteger(n) && n >= 0 && n <= 6)) return null;
@@ -1043,6 +1067,15 @@ async function pgSendResult(event: PgEndEvent) {
 }
 
 function pgOfficialEnd(battle: PgOfficialBattle, winner: ID, players: ID[]) {
+    const practice = pgPracticeRooms.get(battle);
+    if (practice) {
+        pgPracticeRooms.delete(battle);
+        const result = pgResultEvent(practice, battle.format, battle.roomid, players, winner, battle.endType, battle.score);
+        const note = result ? result.winner + ' won 6–' + (6 - result.winnerLeft) + ' (' + result.type + ').' :
+            'Review needed. End type ' + battle.endType + ', remaining ' + (battle.score || []).join('/') + '.';
+        pgResultNotice(practice, 'Draft practice only. ' + note + ' No tournament result submitted.');
+        return;
+    }
     const ref = pgOfficialRooms.get(battle);
     if (!ref) return;
     pgOfficialRooms.delete(battle);
@@ -1089,3 +1122,70 @@ const pgResultCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands, pgResultCommands);
+
+// 24W. Practice is an admin invitation with no access to another player's registration.
+// Practice uses the real format and the same score calculation, but no league API writes.
+function pgPracticePage(actor: string) {
+    return frame('<h2>Practice only</h2><p>No auction ownership or registration check. ' +
+        'Use Check Battle Team below. Do not use Submit Draft Team.</p>' +
+        refresh + pgInviteControls(actor) + '<div class="pokeguys-draft-picker"></div>');
+}
+
+function pgPracticeStart(inv: DraftInvitation) {
+    try {
+        const left = inv.packed?.get(inv.from);
+        const right = inv.packed?.get(inv.to);
+        if (!inv.practice || !left || !right || !inv.ready?.has(inv.from) || !inv.ready.has(inv.to) ||
+            pgInviteCurrent(inv.from) !== inv || pgInviteCurrent(inv.to) !== inv ||
+            Rooms.global.lockdown || inv.sender.battleSettings.special || inv.recipient.battleSettings.special) {
+            return pgRoomNotify(inv, 'Practice cancelled. Check both accounts and challenge again.');
+        }
+        const format = pgRoomFormat();
+        validateDraftTeam(left);
+        validateDraftTeam(right);
+        const roomid = Rooms.global.prepBattleRoom(format);
+        if (!/^battle-gen4pokeguysdraft-[0-9]+$/.test(roomid) || Rooms.rooms.has(roomid)) {
+            return pgRoomNotify(inv, 'Could not allocate a practice room.');
+        }
+        // The PokeGuys general battle-history hook excludes tournament challenge types.
+        const practice = Rooms.createBattle({
+            format, roomid, challengeType: 'tour', rated: 0, allowRenames: false,
+            players: [{user: inv.sender, team: left}, {user: inv.recipient, team: right}],
+        });
+        if (!practice?.battle || practice.roomid !== roomid) {
+            return pgRoomNotify(inv, 'Practice room unavailable. No tournament reservation made.');
+        }
+        pgTrackRoom(practice.battle, inv, roomid);
+        practice.add('|message|Draft practice only. No league result will be recorded.').update();
+    } catch {
+        pgRoomNotify(inv, 'Check for an open practice room before trying again. No tournament reservation made.');
+    } finally {
+        pgInviteDrop(inv);
+    }
+}
+
+const pgPracticeCommands: Chat.ChatCommands = {
+    pgdraftpractice(target, room, user) {
+        this.checkCan('lockdown');
+        const from = user.id;
+        const to = toID(target);
+        const recipient = Users.getExact(to);
+        if (!to || from === to || !recipient || !pgInviteOnline(recipient, to) || !pgInviteOnline(user, from)) {
+            return this.errorReply('Use /pgdraftpractice with a different signed-in, registered online account.');
+        }
+        if (pgInviteCurrent(from) || pgInviteCurrent(to) || pgLookingUp.has(from) || pgLookingUp.has(to)) {
+            return this.errorReply('A coach already has a challenge pending. Cancel or wait for it to expire.');
+        }
+        const inv: DraftInvitation = {
+            from, to, sender: user, recipient, practice: true, match: 'Practice',
+            until: Date.now() + 600000, checking: false, selections: new Map(), packed: new Map(),
+            token: Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36),
+        };
+        pgInvites.set(from, inv);
+        pgInvites.set(to, inv);
+        setTimeout(() => { if (!inv.ready) pgInviteDrop(inv); }, 600000);
+        pgRoomNotify(inv, 'Practice only. ' + from + ' vs ' + to +
+            '. Open or refresh Draft Tournament. Select nine and click Check Battle Team within ten minutes. Both players must confirm Ready for practice.');
+    },
+};
+Object.assign(commands, pgPracticeCommands);
