@@ -459,6 +459,7 @@ export const handlers = {
     },
 };
 type PgBoardGame = {
+    id: string;
     player1: string | null;
     player2: string | null;
     winner: string | null;
@@ -466,7 +467,6 @@ type PgBoardGame = {
     status: string;
     key?: string;
 };
-
 type PgBoard = {
     season: number;
     status: string;
@@ -486,198 +486,277 @@ async function pgDraftBoard(actorId: string): Promise<string> {
         '<div class="pad" style="max-width:800px;margin:auto;padding:0 16px 16px">' +
         '<div class="infobox" style="padding:14px"><h2 style="margin-top:0">Season 1 dashboard</h2>' +
         body + '</div></div>';
-
     try {
         const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
         const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
-
-        if (!url || !secret || !actorId) {
-            throw new Error('Missing configuration');
-        }
-
+        if (!url || !secret || !actorId) throw new Error('Missing configuration');
         const response = await fetch(url, {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                action: 'draft_dashboard',
-                season: SEASON,
-                actorId,
-                secret
-            }),
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action: 'draft_dashboard', season: SEASON, actorId, secret}),
             signal: AbortSignal.timeout(12000),
         });
-
         if (!response.ok) throw new Error('Dashboard request failed');
-
-        const data = await response.json() as {
-            ok: boolean;
-            board?: PgBoard;
-        };
-
+        const data = await response.json() as {ok: boolean; board?: PgBoard};
         const board = data.board;
-
         if (data.ok !== true || !board || board.season !== SEASON ||
             /test999[a-f]|D999-|sim999-/i.test(JSON.stringify(board))) {
             throw new Error('Unexpected dashboard');
         }
-
         return wrap(pgRenderBoard(board, actorId));
     } catch {
-        return wrap(
-            '<p>Standings and fixtures are temporarily unavailable. Use Refresh to try again.</p>'
-        );
+        return wrap('<p>Standings and fixtures are temporarily unavailable. Use Refresh to try again.</p>');
     }
 }
 
 function pgRenderBoard(b: PgBoard, actor: string): string {
     const count = (n: number, max: number) => {
-        if (!Number.isInteger(n) || n < 0 || n > max) {
-            throw new Error('Invalid total');
-        }
+        if (!Number.isInteger(n) || n < 0 || n > max) throw new Error('Invalid total');
         return String(n);
     };
-
     const coach = (id: string | null) => {
         if (id === null) return 'TBD';
-
-        if (typeof id !== 'string' || !/^[a-z0-9]{1,60}$/.test(id)) {
-            throw new Error('Invalid coach');
-        }
-
-        return id === actor
-            ? '<strong>' + escapeText(id) + ' (you)</strong>'
-            : escapeText(id);
+        if (typeof id !== 'string' || !/^[a-z0-9]{1,60}$/.test(id)) throw new Error('Invalid coach');
+        return id === actor ? '<strong>' + escapeText(id) + ' (you)</strong>' : escapeText(id);
     };
-
     const table = (head: string[], rows: string[][]) =>
-        '<div style="overflow-x:auto">' +
-        '<table style="width:100%;text-align:left;border-spacing:5px">' +
-        '<thead><tr>' +
-        head.map(label => '<th>' + label + '</th>').join('') +
-        '</tr></thead><tbody>' +
-        rows.map(row =>
-            '<tr>' + row.map(v => '<td>' + v + '</td>').join('') + '</tr>'
-        ).join('') +
+        '<div style="overflow-x:auto"><table style="width:100%;text-align:left;border-spacing:5px">' +
+        '<thead><tr>' + head.map(label => '<th>' + label + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(row => '<tr>' + row.map(v => '<td>' + v + '</td>').join('') + '</tr>').join('') +
         '</tbody></table></div>';
-
     const labels = new Map([
-        ['QF1', 'Quarterfinal 1'],
-        ['QF2', 'Quarterfinal 2'],
-        ['FIFTH', '5th place'],
-        ['SF1', 'Semifinal 1'],
-        ['SF2', 'Semifinal 2'],
-        ['THIRD', '3rd place'],
-        ['FINAL', 'Championship'],
+        ['QF1', 'Quarterfinal 1'], ['QF2', 'Quarterfinal 2'], ['FIFTH', '5th place'],
+        ['SF1', 'Semifinal 1'], ['SF2', 'Semifinal 2'], ['THIRD', '3rd place'], ['FINAL', 'Championship'],
     ]);
-
-    const states = new Map([
-        ['AVAILABLE', 'Available'],
-        ['IN_PROGRESS', 'In progress'],
-        ['WAITING', 'Waiting']
-    ]);
-
+    const states = new Map([['AVAILABLE', 'Available'], ['IN_PROGRESS', 'In progress'], ['WAITING', 'Waiting']]);
     function game(g: PgBoardGame): string[] {
         const line = coach(g.player1) + ' vs ' + coach(g.player2);
-
         if (g.status === 'COMPLETED' && g.score && g.winner) {
-            return [
-                line,
-                count(g.score[0], 6) + '–' +
-                count(g.score[1], 6) + ' · ' +
-                coach(g.winner) + ' won'
-            ];
+            return [line, count(g.score[0], 6) + '–' + count(g.score[1], 6) + ' · ' + coach(g.winner) + ' won'];
         }
-
         const label = states.get(g.status);
-
         if (!label) throw new Error('Invalid fixture status');
-
         return [line, label];
     }
-
-    if (![b.standings, b.fixtures, b.playoffs, b.places]
-        .every(x => Array.isArray(x))) {
+    if (![b.standings, b.fixtures, b.playoffs, b.places].every(x => Array.isArray(x))) {
         throw new Error('Invalid dashboard lists');
     }
-
-    let html =
-        '<p><strong>Regular season</strong> ' +
-        count(b.regularDone, 15) + '/15 · ' +
-        '<strong>Playoffs</strong> ' +
-        count(b.playoffDone, 7) + '/7</p>';
-
+    let html = '<p><strong>Regular season</strong> ' + count(b.regularDone, 15) + '/15 · ' +
+        '<strong>Playoffs</strong> ' + count(b.playoffDone, 7) + '/7</p>';
     if (b.status === 'NO_FIXTURES') {
-        return html +
+        return html + '<p>' + pgInviteButton('check', 'Check challenge access') + '</p>' +
             '<p>No fixtures yet. When the season starts, you can play your five opponents in any order.</p>' +
             '<p>The top two seeds get a bye. All seven playoff matches, including the 3rd and 5th place games, are best of one.</p>';
     }
-
     if (b.standings.length !== 6 || b.fixtures.length !== 15 ||
-        (b.playoffs.length !== 0 && b.playoffs.length !== 7)) {
-        throw new Error('Unexpected fixture count');
-    }
-
+        (b.playoffs.length !== 0 && b.playoffs.length !== 7)) throw new Error('Unexpected fixture count');
     if (b.status === 'COMPLETE') {
-        if (b.places.length !== 6 ||
-            b.playoffDone !== 7 ||
-            b.regularDone !== 15) {
-            throw new Error('Missing results');
-        }
-
-        html += '<h3>Final places</h3><ol>' +
-            b.places.map(id =>
-                '<li>' + coach(id) + '</li>'
-            ).join('') + '</ol>';
+        if (b.places.length !== 6 || b.playoffDone !== 7 || b.regularDone !== 15) throw new Error('Missing results');
+        html += '<h3>Final places</h3><ol>' + b.places.map(id => '<li>' + coach(id) + '</li>').join('') + '</ol>';
     }
-
-    if (b.status === 'TIEBREAKER_REQUIRED') {
-        html += '<p>A tiebreaker is needed before playoff seeding.</p>';
-    }
-
-    const mine = [...b.fixtures, ...b.playoffs].filter(g =>
-        g.status !== 'COMPLETED' &&
-        (g.player1 === actor || g.player2 === actor)
-    );
-
+    if (b.status === 'TIEBREAKER_REQUIRED') html += '<p>A tiebreaker is needed before playoff seeding.</p>';
+    const mine = [...b.fixtures, ...b.playoffs].filter(g => g.status !== 'COMPLETED' &&
+        (g.player1 === actor || g.player2 === actor));
+    html += pgInviteControls(actor);
     if (mine.length) {
-        html += '<h3>Your remaining matches</h3>' +
-            table(['Match', 'Status'], mine.map(game));
+        html += '<h3>Your remaining matches</h3><p>Invitation test only. Accepting does not start a battle.</p>' +
+            table(['Match', 'Status', 'Action'], mine.map(g => [...game(g), pgInviteAction(b, g, actor)]));
     }
-
     html += '<h3>Regular-season standings</h3>' +
-        table(
-            ['#', 'Coach', 'W–L', 'KOs', 'Lost', '+/−', 'Seed'],
-            b.standings.map(p => [
-                count(p.rank, 6),
-                coach(p.id),
-                count(p.wins, 5) + '–' + count(p.losses, 5),
-                count(p.ko, 30),
-                count(p.lost, 30),
-                (p.diff < 0 ? '−' : p.diff > 0 ? '+' : '') +
-                    count(Math.abs(p.diff), 30),
-                p.seed === null ? '—' : count(p.seed, 6),
-            ])
-        );
-
+        table(['#', 'Coach', 'W–L', 'KOs', 'Lost', '+/−', 'Seed'], b.standings.map(p => [
+            count(p.rank, 6), coach(p.id), count(p.wins, 5) + '–' + count(p.losses, 5),
+            count(p.ko, 30), count(p.lost, 30), (p.diff < 0 ? '−' : p.diff > 0 ? '+' : '') +
+            count(Math.abs(p.diff), 30), p.seed === null ? '—' : count(p.seed, 6),
+        ]));
     html += '<h3>Playoffs</h3>';
-
     if (!b.playoffs.length) {
         html += '<p>Matchups will appear once the playoff bracket is generated.</p>';
     } else {
         const games: string[][] = [];
-
         for (const [key, label] of labels) {
             const match = b.playoffs.find(g => g.key === key);
-
             if (!match) throw new Error('Missing playoff match');
-
             games.push([label, ...game(match)]);
         }
-
         html += table(['Stage', 'Match', 'Result'], games);
     }
-
-    return html +
-        '<h3>Regular-season fixtures</h3>' +
-        table(['Match', 'Result'], b.fixtures.map(game));
+    return html + '<h3>Regular-season fixtures</h3>' + table(['Match', 'Result'], b.fixtures.map(game));
 }
+
+// Step 24I. Invitation state is private to this server process.
+// No room creation, team transfer, reservation or result writes in this step.
+type DraftInvitation = {
+    from: string; to: string; sender: User; recipient: User;
+    match: string; token: string; until: number; checking: boolean;
+};
+const pgInvites = new Map<string, DraftInvitation>();
+const pgLookingUp = new Set<string>();
+const pgLastRequest = new WeakMap<User, number>();
+let pgInviteNumber = 0;
+
+function pgInviteOnline(user: User, id: string) {
+    return user.id === id && user.connected && user.named && user.registered && Users.getExact(id) === user;
+}
+
+function pgInviteDrop(inv: DraftInvitation) {
+    for (const id of [inv.from, inv.to]) {
+        if (pgInvites.get(id) === inv) pgInvites.delete(id);
+    }
+}
+
+function pgInviteCurrent(id: string) {
+    const inv = pgInvites.get(id);
+    if (inv && (Date.now() >= inv.until || !pgInviteOnline(inv.sender, inv.from) ||
+        !pgInviteOnline(inv.recipient, inv.to))) {
+        pgInviteDrop(inv);
+        return undefined;
+    }
+    return inv;
+}
+
+function pgInviteButton(action: string, label: string) {
+    return '<button class="button" name="send" value="/pgdraftinvite ' +
+        escapeText(action) + '">' + escapeText(label) + '</button>';
+}
+
+function pgInviteControls(actor: string) {
+    const inv = pgInviteCurrent(actor);
+    if (!inv) return '';
+    if (inv.from === actor) {
+        return '<p>Waiting for ' + escapeText(inv.to) + '. ' +
+            pgInviteButton('cancel ' + inv.token, 'Cancel challenge') + '</p>';
+    }
+    return '<p>Invitation from <strong>' + escapeText(inv.from) + '</strong>. ' +
+        pgInviteButton('accept ' + inv.token, 'Accept') + ' ' +
+        pgInviteButton('decline ' + inv.token, 'Decline') + '</p>';
+}
+
+function pgInviteAction(b: PgBoard, g: PgBoardGame, actor: string) {
+    if (g.status !== 'AVAILABLE' || !g.player1 || !g.player2 ||
+        (g.player1 !== actor && g.player2 !== actor) ||
+        typeof g.id !== 'string' || !/^D1-[a-zA-Z0-9_-]{1,150}$/.test(g.id)) return '';
+    if (!(b.status === 'REGULAR' && b.fixtures.includes(g)) &&
+        !(b.status === 'PLAYOFFS' && b.playoffs.includes(g))) return '';
+    const opponent = actor === g.player1 ? g.player2 : g.player1;
+    if (pgInviteCurrent(actor)) return '';
+    if ([...b.fixtures, ...b.playoffs].some(x => x.status === 'IN_PROGRESS' &&
+        [x.player1, x.player2].some(p => p === actor || p === opponent))) return 'Busy';
+    const other = Users.getExact(opponent);
+    if (!other || !pgInviteOnline(other, opponent)) return 'Offline';
+    return pgInviteButton('send ' + g.id, 'Challenge');
+}
+
+type PgInvitationCheck = {
+    ok: boolean; reason?: string; season?: number; matchId?: string; opponent?: string;
+};
+async function pgInviteCheck(actorId: string, matchId: string): Promise<PgInvitationCheck> {
+    const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
+    const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
+    if (!url || !secret) throw new Error('No API configuration');
+    const response = await fetch(url, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({action: 'draft_challenge_check', season: SEASON, actorId, matchId, secret}),
+        signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error('Request failed');
+    const result = await response.json() as PgInvitationCheck;
+    if (result?.ok === false && typeof result.reason === 'string') return result;
+    if (result?.ok !== true || result.season !== SEASON || result.matchId !== matchId ||
+        typeof result.opponent !== 'string' || !/^[a-z0-9]{1,60}$/.test(result.opponent) ||
+        result.opponent === actorId || /^test999[a-f]$/.test(result.opponent)) {
+        throw new Error('Unexpected challenge response');
+    }
+    return result;
+}
+
+async function pgInviteRefresh(user: User, connection: Connection) {
+    const id = user.id;
+    if (connection.user !== user || !connection.openPages?.has(PAGE) || !pgInviteOnline(user, id)) return;
+    const html = await loadDraft(user, connection);
+    if (html && connection.user === user && connection.openPages?.has(PAGE) && pgInviteOnline(user, id)) {
+        connection.send('>view-' + PAGE + '\n|title|' + title + '\n|pagehtml|' + html);
+    }
+}
+
+const pgInvitationCommands: Chat.ChatCommands = {
+    async pgdraftinvite(target, room, user, connection) {
+        const actor = user.id;
+        const active = () => connection.user === user && connection.openPages?.has(PAGE) &&
+            pgInviteOnline(user, actor);
+        if (!active()) return this.errorReply('Sign in and open the Draft Tournament page first.');
+        const [verb, arg, extra] = target.trim().split(/\s+/);
+        if (extra || !['check', 'send', 'accept', 'decline', 'cancel'].includes(verb)) {
+            return this.errorReply('Refresh the Draft Tournament page.');
+        }
+        const inv = pgInviteCurrent(actor);
+        const reply = (message: string) => {
+            if (active()) connection.send('|popup|' + message);
+        };
+        if (verb === 'decline' || verb === 'cancel') {
+            if (!inv || inv.token !== arg || (verb === 'cancel' ? inv.from : inv.to) !== actor) {
+                return reply('That invitation is no longer available. Refresh the page.');
+            }
+            pgInviteDrop(inv);
+            const message = verb === 'cancel' ? 'Draft invitation cancelled.' : 'Draft invitation declined.';
+            inv.sender.popup(message);
+            inv.recipient.popup(message);
+            return pgInviteRefresh(user, connection);
+        }
+        if (verb === 'accept' && (!inv || inv.to !== actor || inv.token !== arg || inv.checking)) {
+            return reply('This invitation is unavailable or already being checked.');
+        }
+        if (verb === 'send' && (inv || !arg || !/^D1-[a-zA-Z0-9_-]{1,150}$/.test(arg))) {
+            return reply('Check your pending invitation or refresh your fixtures.');
+        }
+        if (pgLookingUp.has(actor) || Date.now() - (pgLastRequest.get(user) || 0) < 2500) {
+            return reply('Please wait a moment before trying again.');
+        }
+        pgLastRequest.set(user, Date.now());
+        pgLookingUp.add(actor);
+        try {
+            if (verb === 'check') {
+                const probe = await pgInviteCheck(actor, 'D1-probe');
+                return reply(probe.ok === false && probe.reason === 'PHASE' ?
+                    'Challenge API connected. Challenges are closed in this phase. No invitation sent.' :
+                    'Challenge check did not confirm a closed phase. No invitation sent.');
+            }
+            if (verb === 'accept' && inv) {
+                inv.checking = true;
+                const verified = await pgInviteCheck(actor, inv.match);
+                if (!active() || pgInviteCurrent(actor) !== inv) return;
+                pgInviteDrop(inv);
+                const message = verified.ok && verified.opponent === inv.from ?
+                    'Draft invitation accepted. Invitation test only. No battle has started.' :
+                    'The fixture is no longer eligible. Refresh the Draft Tournament page.';
+                inv.sender.popup(message);
+                inv.recipient.popup(message);
+            } else if (verb === 'send') {
+                const result = await pgInviteCheck(actor, arg);
+                if (!active()) return;
+                if (!result.ok || !result.opponent) {
+                    return reply('Challenge unavailable. Refresh to check the fixture and registration status.');
+                }
+                const to = result.opponent;
+                const recipient = Users.getExact(to);
+                if (!recipient || !pgInviteOnline(recipient, to)) return reply('That coach is offline.');
+                if (pgInviteCurrent(actor) || pgInviteCurrent(to)) return reply('One coach has a pending invitation.');
+                const pending: DraftInvitation = {
+                    from: actor, to, sender: user, recipient, match: arg,
+                    token: Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36),
+                    until: Date.now() + 120000, checking: false,
+                };
+                pgInvites.set(actor, pending);
+                pgInvites.set(to, pending);
+                setTimeout(() => pgInviteDrop(pending), 120000);
+                recipient.popup(actor + ' sent a Draft Tournament invitation. Open or refresh Draft Tournament to respond within two minutes. Invitation test only.');
+                reply('Invitation sent to ' + to + '. It expires in two minutes.');
+            }
+        } catch {
+            return reply('Could not verify this challenge. Check the API deployment and refresh.');
+        } finally {
+            if (inv && verb === 'accept') inv.checking = false;
+            pgLookingUp.delete(actor);
+        }
+        await pgInviteRefresh(user, connection);
+    },
+};
+Object.assign(commands, pgInvitationCommands);
