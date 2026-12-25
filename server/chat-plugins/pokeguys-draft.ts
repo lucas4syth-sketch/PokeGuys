@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25E
+// PokeGuys Draft | Full server plugin | Step 25G
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -998,6 +998,7 @@ type PgEndEvent = {
 };
 const pgPracticeRooms = new WeakMap<PgOfficialBattle, PgResultRef>();
 const pgOfficialRooms = new WeakMap<PgOfficialBattle, PgResultRef>();
+const pgReviewRooms = new Map<string, PgResultRef>();
 const pgPendingResults = new Map<string, PgEndEvent>();
 
 function pgTrackRoom(battle: PgOfficialBattle, inv: DraftInvitation, battleId: string) {
@@ -1085,6 +1086,7 @@ function pgOfficialEnd(battle: PgOfficialBattle, winner: ID, players: ID[]) {
     pgOfficialRooms.delete(battle);
     const event = pgResultEvent(ref, battle.format, battle.roomid, players, winner, battle.endType, battle.score);
     if (!event) {
+        pgReviewRooms.set(ref.battleId, ref);
         console.warn('[Draft] Review required', ref.matchId, ref.battleId, battle.endType);
         pgResultNotice(ref, 'Result requires organizer review. Keep the replay for ' + ref.battleId + '.');
         return;
@@ -1220,7 +1222,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25E. Check the live server session before fetching or displaying admin data.
+// Step 25G. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1234,9 +1236,52 @@ function pgAdminBox(body = '') {
 type PgAdminData = {
     ok: boolean; season: number; phase: string; submitted: number; started: boolean;
     coaches: {id: string; owned?: number; saved?: number; locked?: boolean; review?: boolean}[];
-    active: {matchId: string; first: string; second: string}[];
+    reviewVersion?: number;
+    active: {matchId: string; first: string; second: string; battleId?: string | null}[];
     launchReady?: boolean; registrationBlock?: string; blockers: string[]; status: string; regularDone: number; playoffDone: number;
 };
+function pgMatchReview(data: PgAdminData) {
+    if (data.reviewVersion !== 1) return '<p>Match review requires the updated Apps Script deployment.</p>';
+    const items: string[] = [];
+    const matched = new Set<string>();
+    for (const game of data.active) {
+        const id = game.battleId;
+        const label = escapeText(game.matchId);
+        if (!id || !/^battle-gen4pokeguysdraft-[0-9]+$/.test(id)) {
+            items.push(label + ' · Check the battle ID and match record.');
+            continue;
+        }
+        const room = label + ' · ' + escapeText(id);
+        const event = pgPendingResults.get(id);
+        const ref = event || pgReviewRooms.get(id);
+        if (ref && (ref.matchId !== game.matchId ||
+            !((ref.p1 === game.first && ref.p2 === game.second) ||
+              (ref.p1 === game.second && ref.p2 === game.first)))) {
+            items.push(room + ' · Coach or fixture mismatch. Review the replay.');
+        } else if (pgResultSending.has(id)) {
+            items.push(room + ' · Saving result. Refresh shortly.');
+        } else if (event) {
+            matched.add(id);
+            items.push(room + ' · Unconfirmed result. ' + escapeText(event.winner) + ' won 6–' +
+                (6 - event.winnerLeft) + ' (' + escapeText(event.type) + '). ' +
+                '<button class="button" name="send" value="/pgdraftreviewretry ' + id +
+                '">Retry original score</button>');
+        } else if (ref) {
+            items.push(room + ' · Outcome needs replay review. No automatic score.');
+        } else if (!Rooms.rooms.has(id as Parameters<typeof Rooms.rooms.has>[0])) {
+            items.push(room + ' · Room unavailable. Refresh and check with both coaches before deciding on a replay.');
+        }
+    }
+    for (const [id, event] of pgPendingResults) {
+        if (!matched.has(id) && !data.active.some(g => g.battleId === id)) {
+            items.push(escapeText(event.matchId) + ' · ' + escapeText(id) +
+                ' · Save unconfirmed without a matching active fixture. Check standings before taking action.');
+        }
+    }
+    return '<h3>Match review</h3>' + (items.length ? '<ul><li>' + items.join('</li><li>') +
+        '</li></ul><p>Keep the replay. Do not replay an unconfirmed result.</p>' :
+        '<p>No matches need review.</p>');
+}
 function pgAdminDetails(data: PgAdminData) {
     if (data.ok !== true || data.season !== SEASON) throw new Error('Admin status unavailable');
     const count = (n: number | undefined, max: number) => {
@@ -1249,7 +1294,7 @@ function pgAdminDetails(data: PgAdminData) {
             '</td><td>' + status + '</td></tr>';
     }).join('');
     const games = data.active.map(g => '<li>' + escapeText(g.matchId) + ' · ' +
-        escapeText(g.first) + ' vs ' + escapeText(g.second) + '</li>').join('');
+        escapeText(g.first) + ' vs ' + escapeText(g.second) + (g.battleId ? ' · ' + escapeText(g.battleId) : '') + '</li>').join('');
     const control = data.started || data.phase === 'REGISTRATION' ? '' :
         data.phase === 'AUCTION' && data.registrationBlock === '' ?
             '<p><button class="button" name="send" value="/pgdraftopenregistration">Open team registration</button></p>' :
@@ -1267,9 +1312,35 @@ function pgAdminDetails(data: PgAdminData) {
         '</tbody></table>' + control + launch + '<h3>Matches in progress</h3>' +
         (games ? '<ul>' + games + '</ul>' : '<p>No matches in progress.</p>') +
         '<p>Completed · Regular season ' + count(data.regularDone, 15) + '/15 · Playoffs ' +
-        count(data.playoffDone, 7) + '/7</p>';
+        count(data.playoffDone, 7) + '/7</p>' + pgMatchReview(data);
 }
 const pgAdminCommands: Chat.ChatCommands = {
+    async pgdraftreviewretry(target, room, user, connection) {
+        const actor = user.id;
+        const allowed = () => pgAdminAllowed(user, actor, connection) && user.can('lockdown') &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
+        if (!allowed()) return this.errorReply('Administrator access required.');
+        const id = target.trim();
+        const event = pgPendingResults.get(id);
+        if (!event || pgResultSending.has(id) || !/^battle-gen4pokeguysdraft-[0-9]+$/.test(id)) {
+            return this.errorReply('No pending score. Refresh admin status.');
+        }
+        try {
+            const data = await pgRoomAPI('draft_admin_status', {actorId: actor, adminVerified: true}) as unknown as PgAdminData;
+            if (!allowed() || pgPendingResults.get(id) !== event || pgResultSending.has(id) ||
+                data.ok !== true || data.season !== SEASON || data.reviewVersion !== 1 ||
+                !['ROUND_ROBIN', 'PLAYOFFS'].includes(data.phase) ||
+                !data.active.some(g => g.matchId === event.matchId && g.battleId === id &&
+                    ((g.first === event.p1 && g.second === event.p2) || (g.second === event.p1 && g.first === event.p2)))) {
+                return this.errorReply('Match changed or unavailable. Check standings and refresh.');
+            }
+            const saved = await pgSendResult(event);
+            if (allowed()) connection.send('|popup|' + (saved ? 'Score confirmed. Refresh admin status.' :
+                'Still unconfirmed. Check the replay and match record.'));
+        } catch {
+            if (allowed()) return this.errorReply('Unable to verify result. Refresh admin status.');
+        }
+    },
     async pgdraftadmin(target, room, user, connection) {
         const actor = user.id;
         const allowed = () => pgAdminAllowed(user, actor, connection) &&
