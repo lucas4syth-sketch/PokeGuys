@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25A
+// PokeGuys Draft | Full server plugin | Step 25C
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1220,7 +1220,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25A. Check the live server session before fetching or displaying admin data.
+// Step 25C. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1235,7 +1235,7 @@ type PgAdminData = {
     ok: boolean; season: number; phase: string; submitted: number; started: boolean;
     coaches: {id: string; owned?: number; saved?: number; locked?: boolean; review?: boolean}[];
     active: {matchId: string; first: string; second: string}[];
-    blockers: string[]; status: string; regularDone: number; playoffDone: number;
+    registrationBlock?: string; blockers: string[]; status: string; regularDone: number; playoffDone: number;
 };
 function pgAdminDetails(data: PgAdminData) {
     if (data.ok !== true || data.season !== SEASON) throw new Error('Admin status unavailable');
@@ -1250,6 +1250,11 @@ function pgAdminDetails(data: PgAdminData) {
     }).join('');
     const games = data.active.map(g => '<li>' + escapeText(g.matchId) + ' · ' +
         escapeText(g.first) + ' vs ' + escapeText(g.second) + '</li>').join('');
+    const control = data.started || data.phase === 'REGISTRATION' ? '' :
+        data.phase === 'AUCTION' && data.registrationBlock === '' ?
+            '<p><button class="button" name="send" value="/pgdraftopenregistration">Open team registration</button></p>' :
+            '<p><strong>Registration closed.</strong> ' +
+            escapeText(data.registrationBlock || 'Refresh after the auction finishes.') + '</p>';
     const launch = data.started ? '<p>Schedule · ' + escapeText(data.status.replace(/_/g, ' ')) + '</p>' :
         '<h3>Launch checklist</h3>' + (data.blockers.length ?
             '<ul>' + data.blockers.map(b => '<li>' + escapeText(b) + '</li>').join('') + '</ul>' :
@@ -1257,7 +1262,7 @@ function pgAdminDetails(data: PgAdminData) {
     return '<p><strong>Season 1 · ' + escapeText(data.phase.replace(/_/g, ' ')) + '</strong> · ' +
         count(data.submitted, 6) + '/6 submitted</p><table style="width:100%;text-align:left">' +
         '<thead><tr><th>Coach</th><th>Owned</th><th>Registration</th></tr></thead><tbody>' + rows +
-        '</tbody></table>' + launch + '<h3>Matches in progress</h3>' +
+        '</tbody></table>' + control + launch + '<h3>Matches in progress</h3>' +
         (games ? '<ul>' + games + '</ul>' : '<p>No matches in progress.</p>') +
         '<p>Completed · Regular season ' + count(data.regularDone, 15) + '/15 · Playoffs ' +
         count(data.playoffDone, 7) + '/7</p>';
@@ -1284,3 +1289,56 @@ const pgAdminCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands, pgAdminCommands);
+
+const pgRegistrationConfirm = new WeakMap<Connection, {actor: string; token: string; expires: number}>();
+const pgRegistrationCommands: Chat.ChatCommands = {
+    async pgdraftopenregistration(target, room, user, connection) {
+        const actor = user.id;
+        const allowed = () => pgAdminAllowed(user, actor, connection) &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
+        if (!allowed()) return this.errorReply('Administrator access required.');
+        const prior = pgRegistrationConfirm.get(connection);
+        pgRegistrationConfirm.delete(connection);
+        const arg = target.trim();
+        if (!arg) {
+            const ticket = {};
+            requests.set(connection, ticket);
+            try {
+                const data = await pgRoomAPI('draft_admin_status', {actorId: actor, adminVerified: true});
+                if (!allowed() || requests.get(connection) !== ticket) return;
+                if (data.ok !== true || data.season !== 1 || data.phase !== 'AUCTION' || data.registrationBlock !== '') {
+                    return this.errorReply('Registration is unavailable. Refresh admin status.');
+                }
+                const token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
+                pgRegistrationConfirm.set(connection, {actor, token, expires: Date.now() + 60000});
+                const prompt = '<h2>Open Season 1 registration?</h2><p>All six rosters are complete. Coaches will be able to submit and edit their nine sets. Matches will remain closed.</p>' +
+                    '<button class="button" name="send" value="/pgdraftopenregistration ' + token + '">Confirm opening registration</button> ' +
+                    '<button class="button" name="send" value="/pgdraftopenregistration cancel">Cancel</button>';
+                connection.send('>view-' + PAGE + '\n|pagehtml|' + frame(prompt));
+            } catch {
+                if (allowed()) return this.errorReply('Could not check registration. Refresh the page.');
+            }
+            return;
+        }
+        if (arg === 'cancel') return pgInviteRefresh(user, connection);
+        if (!prior || prior.actor !== actor || prior.token !== arg || Date.now() >= prior.expires) {
+            return this.errorReply('Confirmation expired. Refresh admin status.');
+        }
+        let message = 'Opening was not confirmed. Check admin status before retrying.';
+        try {
+            const result = await pgRoomAPI('draft_open_registration', {
+                actorId: actor, adminVerified: true, confirmation: 'OPEN_SEASON_1',
+            });
+            if (result.ok === true && result.season === 1 && result.phase === 'REGISTRATION') {
+                message = 'Registration is open. Coaches may submit teams. Matches remain closed.';
+            }
+        } catch {
+            // The response may have been lost. Read the phase before any further action.
+        }
+        if (allowed()) {
+            connection.send('|popup|' + message);
+            await pgInviteRefresh(user, connection);
+        }
+    },
+};
+Object.assign(commands, pgRegistrationCommands);
