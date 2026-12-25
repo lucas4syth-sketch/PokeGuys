@@ -558,7 +558,7 @@ function pgRenderBoard(b: PgBoard, actor: string): string {
         (g.player1 === actor || g.player2 === actor));
     html += pgInviteControls(actor);
     if (mine.length) {
-        html += '<h3>Your remaining matches</h3><p>Invitation test only. Accepting does not start a battle.</p>' +
+        html += '<h3>Your remaining matches</h3><p>Accept to check both teams privately. This test does not start a battle.</p>' +
             table(['Match', 'Status', 'Action'], mine.map(g => [...game(g), pgInviteAction(b, g, actor)]));
     }
     html += '<h3>Regular-season standings</h3>' +
@@ -582,10 +582,11 @@ function pgRenderBoard(b: PgBoard, actor: string): string {
     return html + '<h3>Regular-season fixtures</h3>' + table(['Match', 'Result'], b.fixtures.map(game));
 }
 
-// Step 24I. Invitation state is private to this server process.
-// No room creation, team transfer, reservation or result writes in this step.
+// Step 24M. Invitation state is private to this server process.
+// No room creation, reservation or result writes in this step.
 type DraftInvitation = {
     from: string; to: string; sender: User; recipient: User;
+    selections?: Map<string, ReturnType<typeof validateDraftTeam>>;
     match: string; token: string; until: number; checking: boolean;
 };
 const pgInvites = new Map<string, DraftInvitation>();
@@ -598,6 +599,7 @@ function pgInviteOnline(user: User, id: string) {
 }
 
 function pgInviteDrop(inv: DraftInvitation) {
+    inv.selections?.clear();
     for (const id of [inv.from, inv.to]) {
         if (pgInvites.get(id) === inv) pgInvites.delete(id);
     }
@@ -621,6 +623,13 @@ function pgInviteButton(action: string, label: string) {
 function pgInviteControls(actor: string) {
     const inv = pgInviteCurrent(actor);
     if (!inv) return '';
+    if (inv.selections) {
+        const other = actor === inv.from ? inv.to : inv.from;
+        const note = inv.checking ? 'Checking both teams…' : inv.selections.has(actor) ?
+            'Team received. Waiting for the other coach.' : 'Choose nine below and click Check Battle Team.';
+        return '<p>Private team check with <strong>' + escapeText(other) + '</strong> · ' +
+            escapeText(inv.match) + '. ' + note + ' ' + pgInviteButton('leave ' + inv.token, 'Cancel team check') + '</p>';
+    }
     if (inv.from === actor) {
         return '<p>Waiting for ' + escapeText(inv.to) + '. ' +
             pgInviteButton('cancel ' + inv.token, 'Cancel challenge') + '</p>';
@@ -646,15 +655,17 @@ function pgInviteAction(b: PgBoard, g: PgBoardGame, actor: string) {
 }
 
 type PgInvitationCheck = {
-    ok: boolean; reason?: string; season?: number; matchId?: string; opponent?: string;
+    ok: boolean; reason?: string; season?: number; matchId?: string; opponent?: string; teamsVerified?: boolean;
 };
-async function pgInviteCheck(actorId: string, matchId: string): Promise<PgInvitationCheck> {
+async function pgInviteCheck(actorId: string, matchId: string, teams?: {
+    opponent?: string; firstTeam?: ReturnType<typeof validateDraftTeam>; secondTeam?: ReturnType<typeof validateDraftTeam>;
+}): Promise<PgInvitationCheck> {
     const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
     const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
     if (!url || !secret) throw new Error('No API configuration');
     const response = await fetch(url, {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({action: 'draft_challenge_check', season: SEASON, actorId, matchId, secret}),
+        body: JSON.stringify({action: teams ? 'draft_team_check' : 'draft_challenge_check', ...teams, season: SEASON, actorId, matchId, secret}),
         signal: AbortSignal.timeout(20000),
     });
     if (!response.ok) throw new Error('Request failed');
@@ -678,19 +689,65 @@ async function pgInviteRefresh(user: User, connection: Connection) {
 }
 
 const pgInvitationCommands: Chat.ChatCommands = {
+    async pgdraftbattlecheck(target, room, user, connection) {
+        const actor = user.id;
+        if (connection.user !== user || !connection.openPages?.has(PAGE) || !pgInviteOnline(user, actor)) return;
+        const reply = (msg: string) => connection.send('|popup|' + msg);
+        const inv = pgInviteCurrent(actor);
+        const split = target.indexOf(' ');
+        if (!inv?.selections || split < 1 || target.slice(0, split) !== inv.token || target.length > 60100) {
+            return reply('Team check unavailable. Refresh the Draft page.');
+        }
+        if (inv.checking || inv.selections.has(actor)) return reply('Team already received.');
+        if (Date.now() - (pgLastRequest.get(user) || 0) < 1000) return reply('Please wait a second and try again.');
+        pgLastRequest.set(user, Date.now());
+        try {
+            const packed = decodeURIComponent(target.slice(split + 1));
+            inv.selections.set(actor, validateDraftTeam(packed));
+        } catch {
+            return reply('Select nine legal Gen 4 Draft Pokémon and check your held items.');
+        }
+        const firstTeam = inv.selections.get(inv.from);
+        const secondTeam = inv.selections.get(inv.to);
+        if (!firstTeam || !secondTeam) return reply('Team received privately. Waiting for the other coach.');
+        inv.checking = true;
+        let message = 'Team check unavailable. Refresh and challenge again.';
+        try {
+            const result = await pgInviteCheck(inv.from, inv.match, {opponent: inv.to, firstTeam, secondTeam});
+            if (result.ok && result.teamsVerified === true && result.opponent === inv.to) {
+                message = 'Both registered teams verified. No battle started. No registration changed.';
+            } else {
+                message = 'Team or fixture verification failed. Check your registered sets and challenge again.';
+            }
+        } catch {
+            // Never echo upstream errors or packed teams.
+        }
+        if (pgInviteCurrent(actor) !== inv) return;
+        pgInviteDrop(inv);
+        inv.sender.popup(message);
+        inv.recipient.popup(message);
+    },
     async pgdraftinvite(target, room, user, connection) {
         const actor = user.id;
         const active = () => connection.user === user && connection.openPages?.has(PAGE) &&
             pgInviteOnline(user, actor);
         if (!active()) return this.errorReply('Sign in and open the Draft Tournament page first.');
         const [verb, arg, extra] = target.trim().split(/\s+/);
-        if (extra || !['check', 'send', 'accept', 'decline', 'cancel'].includes(verb)) {
+        if (extra || !['teamcheck', 'leave', 'check', 'send', 'accept', 'decline', 'cancel'].includes(verb)) {
             return this.errorReply('Refresh the Draft Tournament page.');
         }
         const inv = pgInviteCurrent(actor);
         const reply = (message: string) => {
             if (active()) connection.send('|popup|' + message);
         };
+        if (verb === 'leave') {
+            if (!inv?.selections || inv.token !== arg) return reply('Refresh the Draft page.');
+            pgInviteDrop(inv);
+            inv.sender.popup('Private team check cancelled.');
+            inv.recipient.popup('Private team check cancelled.');
+            return pgInviteRefresh(user, connection);
+        }
+        if (inv?.selections && verb !== 'teamcheck') return reply('Refresh the Draft page.');
         if (verb === 'decline' || verb === 'cancel') {
             if (!inv || inv.token !== arg || (verb === 'cancel' ? inv.from : inv.to) !== actor) {
                 return reply('That invitation is no longer available. Refresh the page.');
@@ -713,6 +770,12 @@ const pgInvitationCommands: Chat.ChatCommands = {
         pgLastRequest.set(user, Date.now());
         pgLookingUp.add(actor);
         try {
+            if (verb === 'teamcheck') {
+                const probe = await pgInviteCheck(actor, 'D1-probe', {});
+                return reply(!probe.ok && probe.reason === 'PHASE' ?
+                    'Team API connected. Team selection is closed in this phase. No team sent.' :
+                    'Accept a challenge and refresh the Draft page first. No team sent.');
+            }
             if (verb === 'check') {
                 const probe = await pgInviteCheck(actor, 'D1-probe');
                 return reply(probe.ok === false && probe.reason === 'PHASE' ?
@@ -723,9 +786,17 @@ const pgInvitationCommands: Chat.ChatCommands = {
                 inv.checking = true;
                 const verified = await pgInviteCheck(actor, inv.match);
                 if (!active() || pgInviteCurrent(actor) !== inv) return;
-                pgInviteDrop(inv);
-                const message = verified.ok && verified.opponent === inv.from ?
-                    'Draft invitation accepted. Invitation test only. No battle has started.' :
+                const eligible = verified.ok && verified.opponent === inv.from;
+                if (eligible) {
+                    inv.selections = new Map();
+                    inv.token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
+                    inv.until = Date.now() + 180000;
+                    setTimeout(() => pgInviteDrop(inv), 180000);
+                } else {
+                    pgInviteDrop(inv);
+                }
+                const message = eligible ?
+                    'Draft invitation accepted. Refresh Draft Tournament, select your nine and click Check Battle Team within three minutes. No battle will start.' :
                     'The fixture is no longer eligible. Refresh the Draft Tournament page.';
                 inv.sender.popup(message);
                 inv.recipient.popup(message);
@@ -746,8 +817,8 @@ const pgInvitationCommands: Chat.ChatCommands = {
                 };
                 pgInvites.set(actor, pending);
                 pgInvites.set(to, pending);
-                setTimeout(() => pgInviteDrop(pending), 120000);
-                recipient.popup(actor + ' sent a Draft Tournament invitation. Open or refresh Draft Tournament to respond within two minutes. Invitation test only.');
+                setTimeout(() => { if (!pending.selections) pgInviteDrop(pending); }, 120000);
+                recipient.popup(actor + ' sent a Draft Tournament invitation. Open or refresh Draft Tournament to respond within two minutes. Private team check only.');
                 reply('Invitation sent to ' + to + '. It expires in two minutes.');
             }
         } catch {
