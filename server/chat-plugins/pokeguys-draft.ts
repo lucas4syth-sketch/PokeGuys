@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25G
+// PokeGuys Draft | Full server plugin | Step 25I
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1222,7 +1222,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25G. Check the live server session before fetching or displaying admin data.
+// Step 25I. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1236,12 +1236,13 @@ function pgAdminBox(body = '') {
 type PgAdminData = {
     ok: boolean; season: number; phase: string; submitted: number; started: boolean;
     coaches: {id: string; owned?: number; saved?: number; locked?: boolean; review?: boolean}[];
-    reviewVersion?: number;
+    resolutionVersion?: number; reviewVersion?: number;
     active: {matchId: string; first: string; second: string; battleId?: string | null}[];
     launchReady?: boolean; registrationBlock?: string; blockers: string[]; status: string; regularDone: number; playoffDone: number;
 };
 function pgMatchReview(data: PgAdminData) {
     if (data.reviewVersion !== 1) return '<p>Match review requires the updated Apps Script deployment.</p>';
+    const resolve = (id: string) => data.resolutionVersion === 1 ? pgDecisionLink(id) : '';
     const items: string[] = [];
     const matched = new Set<string>();
     for (const game of data.active) {
@@ -1267,9 +1268,9 @@ function pgMatchReview(data: PgAdminData) {
                 '<button class="button" name="send" value="/pgdraftreviewretry ' + id +
                 '">Retry original score</button>');
         } else if (ref) {
-            items.push(room + ' · Outcome needs replay review. No automatic score.');
+            items.push(room + ' · Outcome needs replay review. No automatic score.' + resolve(id));
         } else if (!Rooms.rooms.has(id as Parameters<typeof Rooms.rooms.has>[0])) {
-            items.push(room + ' · Room unavailable. Refresh and check with both coaches before deciding on a replay.');
+            items.push(room + ' · Room unavailable. Refresh and check with both coaches before deciding on a replay.' + resolve(id));
         }
     }
     for (const [id, event] of pgPendingResults) {
@@ -1278,7 +1279,7 @@ function pgMatchReview(data: PgAdminData) {
                 ' · Save unconfirmed without a matching active fixture. Check standings before taking action.');
         }
     }
-    return '<h3>Match review</h3>' + (items.length ? '<ul><li>' + items.join('</li><li>') +
+    return '<h3>Match review</h3>' + (data.resolutionVersion === 1 ? '<p>Rematch and score controls are available for unresolved matches after the room closes.</p>' : '') + (items.length ? '<ul><li>' + items.join('</li><li>') +
         '</li></ul><p>Keep the replay. Do not replay an unconfirmed result.</p>' :
         '<p>No matches need review.</p>');
 }
@@ -1468,3 +1469,105 @@ const pgLaunchCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands, pgLaunchCommands);
+
+type PgDecision = {actor: string; token: string; expires: number; matchId: string; battleId: string;
+    p1: string; p2: string; decision?: string; winner?: string; loserKO?: number};
+const pgDecisionTickets = new WeakMap<Connection, PgDecision>();
+const pgDeciding = new Set<string>();
+function pgCanReview(id: string) {
+    return /^battle-gen4pokeguysdraft-[0-9]{1,60}$/.test(id) &&
+        !pgPendingResults.has(id) && !pgResultSending.has(id) && !pgDeciding.has(id) &&
+        !Rooms.rooms.has(id as Parameters<typeof Rooms.rooms.has>[0]);
+}
+function pgDecisionButton(arg: string, label: string) {
+    return '<button class="button" name="send" value="/pgdraftresolve ' + escapeText(arg) +
+        '">' + escapeText(label) + '</button> ';
+}
+function pgDecisionLink(id: string) {
+    return pgCanReview(id) ? ' ' + pgDecisionButton(id, 'Resolve match') : ' Close the ended room before resolving.';
+}
+const pgDecisionCommands: Chat.ChatCommands = {
+    async pgdraftresolve(target, room, user, connection) {
+        const actor = user.id;
+        const allowed = () => pgAdminAllowed(user, actor, connection) && user.can('lockdown') &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
+        if (!allowed()) return this.errorReply('Administrator access required.');
+        const prior = pgDecisionTickets.get(connection);
+        pgDecisionTickets.delete(connection);
+        const parts = target.trim().split(/ +/);
+        const ticket = {};
+        requests.set(connection, ticket);
+        if (parts[0] === 'cancel') return pgInviteRefresh(user, connection);
+        const fresh = parts.length === 1;
+        const expired = () => !prior || prior.actor !== actor || prior.token !== parts[0] || prior.expires <= Date.now();
+        if (!fresh && expired()) return this.errorReply('Decision expired. Refresh admin status.');
+        const id = fresh ? parts[0] : prior!.battleId;
+        const blocked = () => this.errorReply('Match unavailable or changed. Refresh admin status.');
+        if (!pgCanReview(id)) return blocked();
+        try {
+            const data = await pgRoomAPI('draft_admin_status', {actorId: actor, adminVerified: true}) as unknown as PgAdminData;
+            if (!allowed() || requests.get(connection) !== ticket) return;
+            const g = data.active?.find(x => x.battleId === id);
+            if (!g || !data.ok || data.season !== 1 || data.resolutionVersion !== 1 ||
+                !['ROUND_ROBIN','PLAYOFFS'].includes(data.phase) || !pgCanReview(id) ||
+                (!fresh && (expired() || prior!.matchId !== g.matchId || prior!.p1 !== g.first || prior!.p2 !== g.second))) {
+                return blocked();
+            }
+            const token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
+            const next: PgDecision = {actor, token, expires: Date.now() + 60000, matchId: g.matchId,
+                battleId: id, p1: g.first, p2: g.second};
+            const heading = '<h2>Resolve match</h2><p>' + escapeText(g.first + ' vs ' + g.second + ' · ' + g.matchId + ' · ' + id) + '</p>';
+            const show = (body: string) => {
+                pgDecisionTickets.set(connection, next);
+                connection.send('>view-' + PAGE + '\n|pagehtml|' + frame(heading + body + '<p>' + pgDecisionButton('cancel','Cancel') + '</p>'));
+            };
+            if (fresh) {
+                let body = '<p>Check the replay and confirm the outcome with both coaches. If the battle was interrupted without a result, reopen the fixture.</p>' +
+                    pgDecisionButton(token + ' REPLAY','Allow rematch');
+                for (const [i, name] of [g.first,g.second].entries()) {
+                    body += '<h3>' + escapeText(name) + ' wins</h3>';
+                    for (const kind of ['NORMAL','FORFEIT']) {
+                        body += '<p>' + (kind === 'NORMAL' ? 'Played' : 'Forfeit') + ' ';
+                        for (let k = 0; k < 6; k++) body += pgDecisionButton(token + ' ' + kind + ' ' + i + ' ' + k, '6–' + k);
+                        body += '</p>';
+                    }
+                }
+                return show(body);
+            }
+            if (!prior!.decision) {
+                let question = 'Reopen this fixture for a new battle? No score will be awarded.';
+                if (parts[1] === 'REPLAY' && parts.length === 2) {
+                    next.decision = 'REPLAY';
+                } else {
+                    if (parts.length !== 4 || !['NORMAL','FORFEIT'].includes(parts[1]) ||
+                        !/^[01]$/.test(parts[2]) || !/^[0-5]$/.test(parts[3])) return blocked();
+                    next.decision = parts[1];
+                    next.winner = parts[2] === '0' ? g.first : g.second;
+                    next.loserKO = Number(parts[3]);
+                    question = 'Record ' + next.winner + ' winning 6–' + next.loserKO + ' (' + next.decision +
+                        ')? This updates standings and may advance the bracket.';
+                }
+                return show('<p>' + escapeText(question) + '</p>' + pgDecisionButton(token + ' confirm','Confirm decision'));
+            }
+            if (parts.length !== 2 || parts[1] !== 'confirm') return blocked();
+            const {matchId,battleId,p1,p2,decision,winner,loserKO} = prior!;
+            pgDeciding.add(id);
+            try {
+                const result = await pgRoomAPI('draft_resolve', {actorId: actor, adminVerified: true,
+                    confirmation: 'REVIEWED_SEASON_1', roomInactive: true, matchId, battleId, p1, p2, decision, winner, loserKO});
+                const ok = result.ok === true && result.season === 1 && result.matchId === matchId &&
+                    result.battleId === id && result.decision === decision;
+                if (ok) pgReviewRooms.delete(id);
+                if (!allowed()) return;
+                connection.send('|popup|' + (ok ? (decision === 'REPLAY' ? 'Fixture reopened. Coaches may challenge again.' :
+                    'Result recorded. Refresh standings.') : result.reason === 'RECENT' ?
+                    'Recent reservation. Wait three minutes after the reservation and refresh.' :
+                    'Decision unconfirmed. Check the match and standings before retrying.'));
+                await pgInviteRefresh(user, connection);
+            } finally { pgDeciding.delete(id); }
+        } catch {
+            if (allowed()) return this.errorReply('Could not verify the decision. Check standings before retrying.');
+        }
+    },
+};
+Object.assign(commands, pgDecisionCommands);
