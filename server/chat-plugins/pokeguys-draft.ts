@@ -558,7 +558,7 @@ function pgRenderBoard(b: PgBoard, actor: string): string {
         (g.player1 === actor || g.player2 === actor));
     html += pgInviteControls(actor);
     if (mine.length) {
-        html += '<h3>Your remaining matches</h3><p>Accept to check both teams privately. This test does not start a battle.</p>' +
+        html += '<h3>Your remaining matches</h3><p>Check both teams privately, then refresh. Both coaches must confirm Ready to start.</p>' +
             table(['Match', 'Status', 'Action'], mine.map(g => [...game(g), pgInviteAction(b, g, actor)]));
     }
     html += '<h3>Regular-season standings</h3>' +
@@ -582,10 +582,11 @@ function pgRenderBoard(b: PgBoard, actor: string): string {
     return html + '<h3>Regular-season fixtures</h3>' + table(['Match', 'Result'], b.fixtures.map(game));
 }
 
-// Step 24M. Invitation state is private to this server process.
-// No room creation, reservation or result writes in this step.
+// Step 24P. Invitation state is private to this server process.
+// Official starts require both Ready confirmations. Results are handled separately.
 type DraftInvitation = {
     from: string; to: string; sender: User; recipient: User;
+    packed?: Map<string, string>; ready?: Set<string>; starting?: boolean;
     selections?: Map<string, ReturnType<typeof validateDraftTeam>>;
     match: string; token: string; until: number; checking: boolean;
 };
@@ -600,6 +601,8 @@ function pgInviteOnline(user: User, id: string) {
 
 function pgInviteDrop(inv: DraftInvitation) {
     inv.selections?.clear();
+    inv.packed?.clear();
+    inv.ready?.clear();
     for (const id of [inv.from, inv.to]) {
         if (pgInvites.get(id) === inv) pgInvites.delete(id);
     }
@@ -625,6 +628,14 @@ function pgInviteControls(actor: string) {
     if (!inv) return '';
     if (inv.selections) {
         const other = actor === inv.from ? inv.to : inv.from;
+        if (inv.starting) return '<p>Starting official battle…</p>';
+        if (inv.ready) {
+            return '<p>Verified for ' + escapeText(inv.match) + ' against ' + escapeText(other) +
+                '. Both confirmations start the official match. ' +
+                (inv.ready.has(actor) ? 'Waiting for your opponent.' :
+                    pgInviteButton('ready ' + inv.token, 'Ready for official battle')) + ' ' +
+                pgInviteButton('leave ' + inv.token, 'Cancel') + '</p>';
+        }
         const note = inv.checking ? 'Checking both teams…' : inv.selections.has(actor) ?
             'Team received. Waiting for the other coach.' : 'Choose nine below and click Check Battle Team.';
         return '<p>Private team check with <strong>' + escapeText(other) + '</strong> · ' +
@@ -688,7 +699,99 @@ async function pgInviteRefresh(user: User, connection: Connection) {
     }
 }
 
+function pgRoomFormat() {
+    const format = Dex.formats.get('gen4pokeguysdraft');
+    const rules = Dex.formats.getRuleTable(format);
+    if (!format.exists || format.mod !== 'gen4' || format.gameType !== 'singles' ||
+        rules.minTeamSize !== 9 || rules.maxTeamSize !== 9 || rules.pickedTeamSize !== 6 ||
+        rules.valueRules.has('bestof') || typeof Rooms.global.prepBattleRoom !== 'function' ||
+        typeof Rooms.createBattle !== 'function') throw new Error('Draft format unavailable');
+    return format.id;
+}
+
+async function pgRoomAPI(action: string, data: Record<string, unknown>) {
+    const url = process.env.POKEGUYS_AUCTION_API_URL?.trim();
+    const secret = process.env.POKEGUYS_AUCTION_API_SECRET?.trim();
+    if (!url || !secret) throw new Error('Configuration unavailable');
+    const res = await fetch(url, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({...data, action, season: SEASON, secret}),
+        signal: AbortSignal.timeout(25000),
+    });
+    if (!res.ok) throw new Error('Request failed');
+    return await res.json() as Record<string, unknown>;
+}
+
+function pgRoomNotify(inv: DraftInvitation, message: string) {
+    if (pgInviteOnline(inv.sender, inv.from)) inv.sender.popup(message);
+    if (pgInviteOnline(inv.recipient, inv.to)) inv.recipient.popup(message);
+}
+
+async function pgStartOfficial(inv: DraftInvitation) {
+    const finish = (message: string) => {
+        pgInviteDrop(inv);
+        pgRoomNotify(inv, message);
+    };
+    const available = () => pgInviteCurrent(inv.from) === inv && pgInviteCurrent(inv.to) === inv &&
+        !Rooms.global.lockdown && !inv.sender.battleSettings.special && !inv.recipient.battleSettings.special;
+    const left = inv.packed?.get(inv.from);
+    const right = inv.packed?.get(inv.to);
+    if (!left || !right || !available() || !inv.ready?.has(inv.from) || !inv.ready.has(inv.to)) {
+        return finish('Draft start cancelled before reservation. Refresh and challenge again.');
+    }
+    let review = 'Could not prepare the Draft battle. Refresh and challenge again.';
+    try {
+        const format = pgRoomFormat();
+        const firstTeam = validateDraftTeam(left);
+        const secondTeam = validateDraftTeam(right);
+        const roomid = Rooms.global.prepBattleRoom(format);
+        if (!/^battle-gen4pokeguysdraft-[0-9]+$/.test(roomid) || Rooms.rooms.has(roomid)) {
+            return finish('Cannot allocate a new Draft room. Contact the organizer.');
+        }
+        const ids = {matchId: inv.match, battleId: roomid};
+        review = 'Start needs organizer review. Do not retry. Match ' + inv.match + ' / ' + roomid;
+        const saved = await pgRoomAPI('draft_reserve', {
+            ...ids, actorId: inv.from, opponent: inv.to, firstTeam, secondTeam,
+        });
+        if (saved.ok !== true || saved.reserved !== true || saved.season !== SEASON ||
+            saved.matchId !== inv.match || saved.battleId !== roomid || typeof saved.ticket !== 'string' ||
+            !/^[a-f0-9-]{36}$/i.test(saved.ticket)) return finish(review);
+        const release = async () => {
+            const result = await pgRoomAPI('draft_start_failed', {
+                ...ids, ticket: saved.ticket, outcome: 'CONFIRMED_NOT_STARTED',
+            });
+            finish(result.ok === true && result.released === true && result.matchId === inv.match &&
+                result.battleId === roomid ? 'Battle did not start. Fixture reopened. Refresh to challenge again.' : review);
+        };
+        if (Rooms.rooms.has(roomid)) return finish(review);
+        if (!available()) return await release();
+        const battleRoom = Rooms.createBattle({
+            format, roomid, rated: 0, allowRenames: false,
+            players: [{user: inv.sender, team: left}, {user: inv.recipient, team: right}],
+        });
+        if (battleRoom === null && !Rooms.rooms.has(roomid)) return await release();
+        if (!battleRoom?.battle || battleRoom.roomid !== roomid) return finish(review);
+        pgInviteDrop(inv);
+    } catch {
+        // Unknown outcomes require review. Never retry automatically or release an uncertain start.
+        finish(review);
+    }
+}
+
 const pgInvitationCommands: Chat.ChatCommands = {
+    async pgdraftroomhealth(target, room, user) {
+        this.checkCan('lockdown');
+        try {
+            pgRoomFormat();
+            const probe = await pgRoomAPI('draft_start_probe', {actorId: user.id});
+            if (probe.ok !== true || probe.version !== '24P' || probe.closed !== true) {
+                return this.errorReply('Check the 24P API deployment and Season 1 phase.');
+            }
+            this.sendReply('Draft room checks passed. Gen 4, bring 9, pick 6. API 24P connected. Phase closed. No reservation or room created.');
+        } catch {
+            this.errorReply('Check the Draft format, room functions and API configuration.');
+        }
+    },
     async pgdraftbattlecheck(target, room, user, connection) {
         const actor = user.id;
         if (connection.user !== user || !connection.openPages?.has(PAGE) || !pgInviteOnline(user, actor)) return;
@@ -703,7 +806,13 @@ const pgInvitationCommands: Chat.ChatCommands = {
         pgLastRequest.set(user, Date.now());
         try {
             const packed = decodeURIComponent(target.slice(split + 1));
-            inv.selections.set(actor, validateDraftTeam(packed));
+            const team = Teams.unpack(packed);
+            if (!team || team.length !== 9 || !inv.packed) throw new Error('Invalid team');
+            const problems = new TeamValidator('gen4pokeguysdraft').validateTeam(team);
+            if (problems?.length) throw new Error('Invalid team');
+            const canonical = Teams.pack(team);
+            inv.selections.set(actor, validateDraftTeam(canonical));
+            inv.packed.set(actor, canonical);
         } catch {
             return reply('Select nine legal Gen 4 Draft Pokémon and check your held items.');
         }
@@ -715,7 +824,13 @@ const pgInvitationCommands: Chat.ChatCommands = {
         try {
             const result = await pgInviteCheck(inv.from, inv.match, {opponent: inv.to, firstTeam, secondTeam});
             if (result.ok && result.teamsVerified === true && result.opponent === inv.to) {
-                message = 'Both registered teams verified. No battle started. No registration changed.';
+                if (pgInviteCurrent(actor) !== inv) return;
+                inv.checking = false;
+                inv.ready = new Set<string>();
+                inv.token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
+                inv.until = Date.now() + 120000;
+                setTimeout(() => { if (!inv.starting) pgInviteDrop(inv); }, 120000);
+                return pgRoomNotify(inv, 'Both registered teams verified. Refresh Draft Tournament and click Ready for official battle within two minutes.');
             } else {
                 message = 'Team or fixture verification failed. Check your registered sets and challenge again.';
             }
@@ -733,13 +848,24 @@ const pgInvitationCommands: Chat.ChatCommands = {
             pgInviteOnline(user, actor);
         if (!active()) return this.errorReply('Sign in and open the Draft Tournament page first.');
         const [verb, arg, extra] = target.trim().split(/\s+/);
-        if (extra || !['teamcheck', 'leave', 'check', 'send', 'accept', 'decline', 'cancel'].includes(verb)) {
+        if (extra || !['ready', 'teamcheck', 'leave', 'check', 'send', 'accept', 'decline', 'cancel'].includes(verb)) {
             return this.errorReply('Refresh the Draft Tournament page.');
         }
         const inv = pgInviteCurrent(actor);
         const reply = (message: string) => {
             if (active()) connection.send('|popup|' + message);
         };
+        if (inv?.starting) return reply('Official start already in progress.');
+        if (verb === 'ready') {
+            if (!inv?.ready || inv.token !== arg || inv.checking || inv.ready.has(actor)) {
+                return reply('Refresh to check your current match.');
+            }
+            inv.ready.add(actor);
+            if (inv.ready.size < 2) return reply('Ready confirmed. Waiting for the other coach.');
+            inv.starting = true;
+            inv.until = Date.now() + 60000;
+            return pgStartOfficial(inv);
+        }
         if (verb === 'leave') {
             if (!inv?.selections || inv.token !== arg) return reply('Refresh the Draft page.');
             pgInviteDrop(inv);
@@ -789,14 +915,15 @@ const pgInvitationCommands: Chat.ChatCommands = {
                 const eligible = verified.ok && verified.opponent === inv.from;
                 if (eligible) {
                     inv.selections = new Map();
+                    inv.packed = new Map();
                     inv.token = Date.now().toString(36) + '-' + (++pgInviteNumber).toString(36);
                     inv.until = Date.now() + 180000;
-                    setTimeout(() => pgInviteDrop(inv), 180000);
+                    setTimeout(() => { if (!inv.ready && !inv.starting) pgInviteDrop(inv); }, 180000);
                 } else {
                     pgInviteDrop(inv);
                 }
                 const message = eligible ?
-                    'Draft invitation accepted. Refresh Draft Tournament, select your nine and click Check Battle Team within three minutes. No battle will start.' :
+                    'Draft invitation accepted. Refresh Draft Tournament, select your nine and click Check Battle Team within three minutes. Refresh after verification to confirm Ready.' :
                     'The fixture is no longer eligible. Refresh the Draft Tournament page.';
                 inv.sender.popup(message);
                 inv.recipient.popup(message);
@@ -818,7 +945,7 @@ const pgInvitationCommands: Chat.ChatCommands = {
                 pgInvites.set(actor, pending);
                 pgInvites.set(to, pending);
                 setTimeout(() => { if (!pending.selections) pgInviteDrop(pending); }, 120000);
-                recipient.popup(actor + ' sent a Draft Tournament invitation. Open or refresh Draft Tournament to respond within two minutes. Private team check only.');
+                recipient.popup(actor + ' sent a Draft Tournament invitation. Open or refresh Draft Tournament to respond within two minutes. Both coaches must confirm Ready to start.');
                 reply('Invitation sent to ' + to + '. It expires in two minutes.');
             }
         } catch {
