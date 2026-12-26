@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25U
+// PokeGuys Draft | Full server plugin | Step 25W
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1230,7 +1230,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25U. Check the live server session before fetching or displaying admin data.
+// Step 25W. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1931,12 +1931,15 @@ Object.assign(commands,pgStatsRetryCommands);
 
 // 25U. Fetch on demand so roster loading stays independent of the stats service.
 type PgLiveStats = {
+    pokemon?: {coach:string; species:string; games:number; wins:number; kos:number; faints:number; damage:number; taken:number}[];
     ok:boolean; season:number; tracked:number; seconds:number; turns:number; regular:number; playoffs:number;
     coaches:{id:string; games:number; wins:number; ko:number; lost:number; tracked:number; damage:number; taken:number; direct:number}[];
     games:{id:string; stage:string; round:number; first:string; second:string; winner:string; score:number[]; type:string;
         stats:null|{turns:number;seconds:number;hpLost:number[];direct:number[]}}[];
 };
-function pgLiveView(data:PgLiveStats,actor:string) {
+const pgLeaderSort = ['kos','damage','games','wins'] as const;
+type PgLeaderSort = typeof pgLeaderSort[number];
+function pgLiveView(data:PgLiveStats,actor:string,sort:PgLeaderSort='kos') {
     if (!data.ok || data.season!==SEASON || data.coaches.length!==6 ||
         !data.coaches.some(c=>c.id===actor) || data.games.length!==data.regular+data.playoffs ||
         data.games.filter(g=>g.stats).length!==data.tracked || /test999|D999-/i.test(JSON.stringify(data))) {
@@ -1958,6 +1961,26 @@ function pgLiveView(data:PgLiveStats,actor:string) {
     html+='<h3>Coach totals</h3><p>Regular season and playoffs combined. Team KOs include forfeit adjustments.</p>'+
         table(['Coach','Games','Wins','Losses','KOs','Lost','Diff'],data.coaches.map(c=>[
             c.id+(c.id===actor?' (you)':''),c.games,c.wins,c.games-c.wins,c.ko,c.lost,c.ko-c.lost]));
+    html+='<h3>Pokémon leaderboard</h3>';
+    if (!data.pokemon) {
+        html+='<p>Leaderboard unavailable. Check the Step 25W Apps Script deployment.</p>';
+    } else if (!data.pokemon.length) {
+        html+='<p>Rankings will appear after the first verified official battle with recorded stats.</p>';
+    } else {
+        const labels={kos:'Direct KOs',damage:'Damage',games:'Appearances',wins:'Wins'};
+        const list=data.pokemon.slice().sort((a,b)=>b[sort]-a[sort] ||
+            a.species.localeCompare(b.species) || a.coach.localeCompare(b.coach));
+        html+='<p>Rank by '+pgLeaderSort.map(k=>k===sort?'<strong>'+labels[k]+'</strong>':
+            '<button class="button" name="send" value="/pgdraftlivestats '+k+'">'+labels[k]+'</button>').join(' · ')+'</p>'+
+            '<p>Only Pokémon that entered battle count. Wins are team wins in those appearances. KOs and damage count direct attacks only. HP lost includes all sources.</p>';
+        let rank=0;
+        html+=table(['Rank','Pokémon','Coach','Apps','Wins','Direct KOs','Faints','Damage','HP lost'],list.map((p,i)=>{
+            if (!i || p[sort]!==list[i-1][sort]) rank=i+1;
+            const mon=Dex.species.get(p.species);
+            return [rank,mon.exists?mon.name:p.species,p.coach+(p.coach===actor?' (you)':''),p.games,p.wins,
+                p.kos,p.faints,num(p.damage),num(p.taken)];
+        }));
+    }
     if (!data.games.length) return html;
     html+='<h3>Damage in raw HP</h3><p>For counts all opponent HP lost, including recoil and status. Against counts your own HP lost. Direct counts damage from your attacks. A dash means no verified battle data.</p>'+
         table(['Coach','Tracked','For','Against','Direct'],data.coaches.map(c=>[c.id,c.tracked+'/'+c.games,
@@ -1981,19 +2004,21 @@ const pgLiveCommands:Chat.ChatCommands={
         const actor=user.id;
         const allowed=()=>connection.user===user && pgInviteOnline(user,actor) &&
             connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
-        if (target.trim() || !allowed()) return this.errorReply('Open Draft Tournament with your coach account.');
+        const sort=(target.trim() || 'kos') as PgLeaderSort;
+        if (!pgLeaderSort.includes(sort)) return this.errorReply('Choose kos, damage, games or wins.');
+        if (!allowed()) return this.errorReply('Open Draft Tournament with your coach account.');
         const ticket={};
         requests.set(connection,ticket);
         let body:string;
         try {
-            const data=await pgRoomAPI('draft_live_stats',{actorId:actor});
-            body=pgLiveView(data as unknown as PgLiveStats,actor);
+            const data=await pgRoomAPI('draft_live_stats',{actorId:actor,leaders:true});
+            body=pgLiveView(data as unknown as PgLiveStats,actor,sort);
         } catch {
             body='<p>Live statistics unavailable. Refresh to try again.</p>';
         }
         if (!allowed() || requests.get(connection)!==ticket) return;
         const buttons='<button class="button" name="send" value="/pgdraftrefresh">Back to tournament</button> '+
-            '<button class="button" name="send" value="/pgdraftlivestats">Refresh stats</button>';
+            '<button class="button" name="send" value="/pgdraftlivestats ' + sort + '">Refresh stats</button>';
         connection.send('>view-'+PAGE+'\n|pagehtml|'+frame(buttons+body));
     },
 };
