@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25S
+// PokeGuys Draft | Full server plugin | Step 25U
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -56,7 +56,7 @@ function renderDraft(r: Registration, name: string) {
             (saved.has(id) ? (r.locked ? 'Locked' : 'Saved') : 'No set saved') + '</td></tr>';
     }).join('');
     return frame(
-        '<p>' + refresh + ' ' + auction + ' ' + catalogue + ' <button class="button" name="send" value="/pgdraftarchive">Tournament history</button></p>' +
+        '<p>' + refresh + ' ' + auction + ' ' + catalogue + ' <button class="button" name="send" value="/pgdraftarchive">Tournament history</button> <button class="button" name="send" value="/pgdraftlivestats">Live stats</button></p>' +
         '<div class="infobox" style="padding:14px;margin:12px 0"><strong>' + escapeText(name) +
         '</strong> · Phase: ' + escapeText(r.phase.replace(/_/g, ' ')) +
         '<p>Registration: <strong>' + status + '</strong> · ' + saved.size + '/9 sets saved</p>' +
@@ -1230,7 +1230,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25S. Check the live server session before fetching or displaying admin data.
+// Step 25U. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1928,6 +1928,85 @@ const pgStatsRetryCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands,pgStatsRetryCommands);
+
+// 25U. Fetch on demand so roster loading stays independent of the stats service.
+type PgLiveStats = {
+    ok:boolean; season:number; tracked:number; seconds:number; turns:number; regular:number; playoffs:number;
+    coaches:{id:string; games:number; wins:number; ko:number; lost:number; tracked:number; damage:number; taken:number; direct:number}[];
+    games:{id:string; stage:string; round:number; first:string; second:string; winner:string; score:number[]; type:string;
+        stats:null|{turns:number;seconds:number;hpLost:number[];direct:number[]}}[];
+};
+function pgLiveView(data:PgLiveStats,actor:string) {
+    if (!data.ok || data.season!==SEASON || data.coaches.length!==6 ||
+        !data.coaches.some(c=>c.id===actor) || data.games.length!==data.regular+data.playoffs ||
+        data.games.filter(g=>g.stats).length!==data.tracked || /test999|D999-/i.test(JSON.stringify(data))) {
+        throw new Error('Invalid stats');
+    }
+    const time=(n:number)=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
+    const num=(n:number)=>n.toLocaleString('en-US');
+    const table=(head:string[],rows:(string|number)[][])=>
+        '<div style="overflow-x:auto"><table style="width:100%;text-align:left;white-space:nowrap;border-spacing:7px">' +
+        '<thead><tr>'+head.map(s=>'<th>'+escapeText(s)+'</th>').join('')+'</tr></thead><tbody>'+
+        rows.map(row=>'<tr>'+row.map(v=>'<td>'+escapeText(String(v))+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+    let html='<h2>Season 1 · Live statistics</h2><p>Regular season '+data.regular+'/15 · Playoffs '+data.playoffs+'/7</p>';
+    if (!data.games.length) html+='<p>No official matches completed yet. Practice battles are excluded.</p>';
+    else {
+        html+='<p>Battle stats recorded for <strong>'+data.tracked+' of '+data.games.length+'</strong> completed matches.</p>';
+        if (data.tracked) html+='<p>Average battle · '+(data.turns/data.tracked).toFixed(1)+' turns · '+
+            time(Math.round(data.seconds/data.tracked))+' including decision time</p>';
+    }
+    html+='<h3>Coach totals</h3><p>Regular season and playoffs combined. Team KOs include forfeit adjustments.</p>'+
+        table(['Coach','Games','Wins','Losses','KOs','Lost','Diff'],data.coaches.map(c=>[
+            c.id+(c.id===actor?' (you)':''),c.games,c.wins,c.games-c.wins,c.ko,c.lost,c.ko-c.lost]));
+    if (!data.games.length) return html;
+    html+='<h3>Damage in raw HP</h3><p>For counts all opponent HP lost, including recoil and status. Against counts your own HP lost. Direct counts damage from your attacks. A dash means no verified battle data.</p>'+
+        table(['Coach','Tracked','For','Against','Direct'],data.coaches.map(c=>[c.id,c.tracked+'/'+c.games,
+            c.tracked?num(c.damage):'—',c.tracked?num(c.taken):'—',c.tracked?num(c.direct):'—']));
+    for (const stage of ['REGULAR','PLAYOFF']) {
+        const games=data.games.filter(g=>g.stage===stage);
+        if (!games.length) continue;
+        html+='<h3>'+(stage==='REGULAR'?'Regular season':'Playoffs')+'</h3>'+
+            table(['Game','Winner','Score','Opponent','Result','Turns','Time','HP for','HP against'],games.map(g=>{
+                const i=g.winner===g.first?0:1;
+                const s=g.stats;
+                return [stage==='REGULAR'?'Round '+g.round:g.id.slice(3),g.winner,
+                    g.score[i]+'–'+g.score[1-i],i===0?g.second:g.first,g.type==='FORFEIT'?'Forfeit':'Played',
+                    s?s.turns:'—',s?time(s.seconds):'—',s?num(s.hpLost[1-i]):'—',s?num(s.hpLost[i]):'—'];
+            }));
+    }
+    return html+'<p>Match HP totals are shown from the winner’s perspective.</p>';
+}
+const pgLiveCommands:Chat.ChatCommands={
+    async pgdraftlivestats(target,room,user,connection) {
+        const actor=user.id;
+        const allowed=()=>connection.user===user && pgInviteOnline(user,actor) &&
+            connection.openPages?.has(PAGE) && !pgInviteCurrent(actor)?.practice;
+        if (target.trim() || !allowed()) return this.errorReply('Open Draft Tournament with your coach account.');
+        const ticket={};
+        requests.set(connection,ticket);
+        let body:string;
+        try {
+            const data=await pgRoomAPI('draft_live_stats',{actorId:actor});
+            body=pgLiveView(data as unknown as PgLiveStats,actor);
+        } catch {
+            body='<p>Live statistics unavailable. Refresh to try again.</p>';
+        }
+        if (!allowed() || requests.get(connection)!==ticket) return;
+        const buttons='<button class="button" name="send" value="/pgdraftrefresh">Back to tournament</button> '+
+            '<button class="button" name="send" value="/pgdraftlivestats">Refresh stats</button>';
+        connection.send('>view-'+PAGE+'\n|pagehtml|'+frame(buttons+body));
+    },
+};
+Object.assign(commands,pgLiveCommands);
+
+9:21:47 PM	Notice	Execution started
+8:21:53 PM	Info	Season 1 | 6 coaches | 0 completed | 0 tracked
+8:21:53 PM	Info	Simulation | 2 scores | 1 tracked | 19 turns | 6:51
+8:21:53 PM	Info	Missing and duplicate stats excluded. Both scores preserved.
+8:21:53 PM	Info	Live stats dashboard passed. No sheet changes made.
+9:21:51 PM	Notice	Execution completed
+
+
 
 
 
