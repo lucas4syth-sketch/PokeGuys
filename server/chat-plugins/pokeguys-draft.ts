@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25O
+// PokeGuys Draft | Full server plugin | Step 25P2
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1011,7 +1011,7 @@ function pgTrackRoom(battle: PgOfficialBattle, inv: DraftInvitation, battleId: s
         if (ok && message === ' forfeited.') ref.voluntaryLoser = player.id;
         return ok;
     };
-    if (inv.practice) pgPracticeRooms.set(battle, ref);
+    if (inv.practice) { pgPracticeRooms.set(battle, ref); pgPracticeClock.set(battle, Date.now()); }
     else pgOfficialRooms.set(battle, ref);
 }
 
@@ -1075,10 +1075,8 @@ function pgOfficialEnd(battle: PgOfficialBattle, winner: ID, players: ID[]) {
     const practice = pgPracticeRooms.get(battle);
     if (practice) {
         pgPracticeRooms.delete(battle);
-        const result = pgResultEvent(practice, battle.format, battle.roomid, players, winner, battle.endType, battle.score);
-        const note = result ? result.winner + ' won 6–' + (6 - result.winnerLeft) + ' (' + result.type + ').' :
-            'Review needed. End type ' + battle.endType + ', remaining ' + (battle.score || []).join('/') + '.';
-        pgResultNotice(practice, 'Draft practice only. ' + note + ' No tournament result submitted.');
+        try { pgPracticeStatus = pgCheckPracticeLog(battle); }
+        catch { pgPracticeStatus = 'Practice log unavailable.'; }
         return;
     }
     const ref = pgOfficialRooms.get(battle);
@@ -1222,7 +1220,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25O. Check the live server session before fetching or displaying admin data.
+// Step 25P2. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1742,3 +1740,122 @@ const pgArchiveCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands,pgArchiveCommands);
+
+// 25P. Practice only. Read the room in memory, never retain the battle log.
+const pgPracticeClock = new WeakMap<PgOfficialBattle, number>();
+type PgPracticeMon = {species:string; hp:number; max:number; taken:number; dealt:number; kills:number; dead:boolean};
+function pgPracticeMeasure(lines:string[], elapsed:number) {
+    const teams = [new Map<string,PgPracticeMon>(),new Map<string,PgPracticeMon>()];
+    const active: (PgPracticeMon|undefined)[] = [];
+    let turn = 0, started = false, exact = true, direct = -1, invalid = false;
+    let split = 0;
+    const side = (s:string) => /^p1a: /.test(s) ? 0 : /^p2a: /.test(s) ? 1 : -1;
+    const finishers = new Map<PgPracticeMon,PgPracticeMon>();
+    for (const line of lines) {
+        if (split === 1) { split = 0; continue; }
+        if (line.startsWith('|split|')) { split = 2; continue; }
+        if (split === 2) split = 1;
+        const f = line.split('|'), tag = f[1];
+        if (tag === 'start') { started = true; continue; }
+        if (tag === 'turn') {
+            const n = Number(f[2]);
+            if (n !== turn+1) invalid = true;
+            if (Number.isSafeInteger(n) && n>0) turn = n;
+            direct = -1;
+            continue;
+        }
+        const i = side(f[2] || '');
+        if (tag === 'move') {
+            direct = i >= 0 && side(f[4] || '') === 1-i ? i : -1;
+            continue;
+        }
+        if (['','upkeep','cant','-start','-end','-activate','-sidestart','-sideend'].includes(tag)) direct = -1;
+        if (tag === '-sethp' || tag === 'replace' || tag === '-transform') exact = false;
+        if (i < 0) continue;
+        const entry = tag === 'switch' || tag === 'drag';
+        if (entry || tag === '-damage' || tag === '-heal') {
+            const health = (f[entry ? 4 : 3] || '').split(' ')[0];
+            const parts = health.split('/');
+            const hp = Number(parts[0]), max = Number(parts[1]);
+            if (!Number.isInteger(hp) || hp<0 || !health) { exact = false; continue; }
+            if (entry) {
+                direct = -1;
+                const species = f[3].split(',')[0];
+                if (!/^[A-Za-z0-9 .:'’♀♂-]{1,40}$/.test(species)) { exact=false; continue; }
+                // Current format has Species Clause. No nicknames, moves or builds in the report.
+                const prior = teams[i].get(species);
+                if (!Number.isInteger(max) || max<=100 || hp>max || (prior && prior.max!==max)) exact = false;
+                if (!prior && hp!==max) exact = false;
+                const mon = prior || {species,hp,max,taken:0,dealt:0,kills:0,dead:false};
+                if (mon.hp!==hp || mon.dead) exact=false;
+                mon.hp=hp;
+                active[i]=mon;
+                teams[i].set(species,mon);
+                continue;
+            }
+            const target=active[i], attacker=active[1-i];
+            if (!target || (hp!==0 && max!==target.max) || hp>target.max) {exact=false;continue;}
+            finishers.delete(target);
+            if (tag === '-damage') {
+                const loss=target.hp-hp;
+                if (loss<0) exact=false;
+                target.taken+=Math.max(0,loss);
+                if (attacker && direct===1-i && loss>0 && !f.slice(4).some(x=>x.startsWith('[from]'))) {
+                    attacker.dealt+=loss;
+                    if (!hp) finishers.set(target,attacker);
+                }
+            } else if (hp<target.hp) exact=false;
+            target.hp=hp;
+        } else if (tag==='faint') {
+            const target=active[i];
+            if (!target || target.dead) {exact=false;continue;}
+            const source=finishers.get(target);
+            if (source) source.kills++;
+            finishers.delete(target);
+            target.dead=true;
+            direct=-1;
+        }
+    }
+    const mons=teams.map(t=>Array.from(t.values()));
+    const valid=started && !invalid && !split && mons.every(t=>t.length>0 && t.length<=6);
+    return {turn,seconds:Math.max(0,Math.round(elapsed/1000)),exact:valid && exact,mons};
+}
+let pgPracticeStatus = 'No practice checked since restart.';
+function pgCheckPracticeLog(battle:PgOfficialBattle) {
+    const started=pgPracticeClock.get(battle);
+    pgPracticeClock.delete(battle);
+    if (started===undefined) return 'Practice log unavailable.';
+    const elapsed=Date.now()-started;
+    type Log = {log?:unknown; get?:(channel:number)=>unknown};
+    const b=battle as unknown as {room?:{log?:Log}};
+    const room=Rooms.rooms.get(battle.roomid as Parameters<typeof Rooms.rooms.get>[0]) as unknown as {log?:Log}|undefined;
+    const log=b.room?.log || room?.log;
+    const read=(raw:unknown) => {
+        const text=typeof raw==='string'?raw:Array.isArray(raw)?raw.join('\n'):'';
+        return pgPracticeMeasure(text.split(/\r?\n/),elapsed);
+    };
+    let result=read(log?.log);
+    if (!result.exact && typeof log?.get==='function') {
+        const full=read(log.get(-1));
+        if (full.exact || full.turn>result.turn) result=full;
+    }
+    return result.exact ? 'Last practice log passed the HP check.' : 'Last practice log lacked complete HP data.';
+}
+const pgPracticeStatsCommands: Chat.ChatCommands = {
+    pgdraftstatscheck() {
+        this.checkCan('lockdown');
+        const lines=['|start','|switch|p1a: A|Alpha|300/300','|switch|p2a: B|Beta|320/320','|turn|1',
+            '|move|p1a: A|Attack|p2a: B','|split|p2','|-damage|p2a: B|70/320','|-damage|p2a: B|22/100',
+            '|-heal|p2a: B|90/320','|turn|2','|move|p1a: A|Attack|p2a: B','|-damage|p2a: B|0 fnt',
+            '|faint|p2a: B','|switch|p2a: C|Gamma|270/270','|turn|3','|move|p1a: A|Attack|p2a: C',
+            '|-damage|p2a: C|10/270','|-damage|p2a: C|0 fnt|[from] psn','|faint|p2a: C'];
+        const r=pgPracticeMeasure(lines,90500);
+        if (!r.exact || r.turn!==3 || r.seconds!==91 || r.mons[0][0].kills!==1 ||
+            r.mons[0][0].dealt!==600 || r.mons[1][0].taken!==340 || r.mons[1][1].taken!==270 ||
+            pgPracticeMeasure(lines.map(x=>x.replace('300/300','100/100')),0).exact) {
+            return this.errorReply('Practice stats test failed.');
+        }
+        this.sendReply('Practice stats passed. 3 turns, 1:31, 610 HP lost, 600 direct damage, 1 direct KO. No writes. ' + pgPracticeStatus);
+    },
+};
+Object.assign(commands,pgPracticeStatsCommands);
