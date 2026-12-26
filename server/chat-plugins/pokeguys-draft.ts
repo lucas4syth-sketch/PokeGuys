@@ -1999,14 +1999,5 @@ const pgLiveCommands:Chat.ChatCommands={
 };
 Object.assign(commands,pgLiveCommands);
 
-9:21:47 PM	Notice	Execution started
-8:21:53 PM	Info	Season 1 | 6 coaches | 0 completed | 0 tracked
-8:21:53 PM	Info	Simulation | 2 scores | 1 tracked | 19 turns | 6:51
-8:21:53 PM	Info	Missing and duplicate stats excluded. Both scores preserved.
-8:21:53 PM	Info	Live stats dashboard passed. No sheet changes made.
-9:21:51 PM	Notice	Execution completed
-
-
-
 
 
