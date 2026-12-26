@@ -1,6 +1,6 @@
 import { TeamValidator } from '../../sim/team-validator';
 import { Teams } from '../../sim/teams';
-// PokeGuys Draft | Full server plugin | Step 25P2
+// PokeGuys Draft | Full server plugin | Step 25S
 const PAGE = 'pokeguysdraft';
 const SEASON = 1;
 const title = 'Draft Tournament';
@@ -1012,7 +1012,7 @@ function pgTrackRoom(battle: PgOfficialBattle, inv: DraftInvitation, battleId: s
         return ok;
     };
     if (inv.practice) { pgPracticeRooms.set(battle, ref); pgPracticeClock.set(battle, Date.now()); }
-    else pgOfficialRooms.set(battle, ref);
+    else { pgOfficialRooms.set(battle, ref); pgPracticeClock.set(battle, Date.now()); }
 }
 
 function pgResultEvent(
@@ -1061,6 +1061,11 @@ async function pgSendResult(event: PgEndEvent) {
     }
     if (saved) {
         pgPendingResults.delete(id);
+        const stats = pgStatsQueue.get(id);
+        if (stats) {
+            stats.confirmed = true;
+            void pgSendStats(id);
+        }
         pgResultNotice(event, 'Draft result recorded. ' + event.winner + ' won 6–' +
             (6 - event.winnerLeft) + '. Refresh Draft Tournament for standings.');
     } else {
@@ -1088,6 +1093,11 @@ function pgOfficialEnd(battle: PgOfficialBattle, winner: ID, players: ID[]) {
         console.warn('[Draft] Review required', ref.matchId, ref.battleId, battle.endType);
         pgResultNotice(ref, 'Result requires organizer review. Keep the replay for ' + ref.battleId + '.');
         return;
+    }
+    try {
+        if (!pgCaptureStats(battle, event)) console.warn('[Draft] Exact stats unavailable', event.battleId);
+    } catch {
+        console.warn('[Draft] Stats capture skipped', event.battleId);
     }
     void pgSendResult(Object.freeze(event));
 }
@@ -1220,7 +1230,7 @@ const pgPracticeCommands: Chat.ChatCommands = {
 Object.assign(commands, pgPracticeCommands);
 
 
-// Step 25P2. Check the live server session before fetching or displaying admin data.
+// Step 25S. Check the live server session before fetching or displaying admin data.
 function pgAdminAllowed(user: User, actor: string, connection: Connection) {
     return connection.user === user && pgInviteOnline(user, actor) && user.can('bypassall');
 }
@@ -1822,9 +1832,14 @@ function pgPracticeMeasure(lines:string[], elapsed:number) {
 }
 let pgPracticeStatus = 'No practice checked since restart.';
 function pgCheckPracticeLog(battle:PgOfficialBattle) {
+    const result = pgMeasureRoom(battle);
+    if (!result) return 'Practice log unavailable.';
+    return result.exact ? 'Last practice log passed the HP check.' : 'Last practice log lacked complete HP data.';
+}
+function pgMeasureRoom(battle:PgOfficialBattle) {
     const started=pgPracticeClock.get(battle);
     pgPracticeClock.delete(battle);
-    if (started===undefined) return 'Practice log unavailable.';
+    if (started===undefined) return null;
     const elapsed=Date.now()-started;
     type Log = {log?:unknown; get?:(channel:number)=>unknown};
     const b=battle as unknown as {room?:{log?:Log}};
@@ -1839,7 +1854,7 @@ function pgCheckPracticeLog(battle:PgOfficialBattle) {
         const full=read(log.get(-1));
         if (full.exact || full.turn>result.turn) result=full;
     }
-    return result.exact ? 'Last practice log passed the HP check.' : 'Last practice log lacked complete HP data.';
+    return result;
 }
 const pgPracticeStatsCommands: Chat.ChatCommands = {
     pgdraftstatscheck() {
@@ -1859,3 +1874,60 @@ const pgPracticeStatsCommands: Chat.ChatCommands = {
     },
 };
 Object.assign(commands,pgPracticeStatsCommands);
+
+// Keep only aggregate counters until the score is confirmed. Never send a log or moveset.
+const pgStatsQueue = new Map<string, {payload: string; confirmed: boolean; sending: boolean}>();
+function pgCaptureStats(battle: PgOfficialBattle, event: PgEndEvent) {
+    const m = pgMeasureRoom(battle);
+    if (!m?.exact) return false;
+    const sides = m.mons.map((team, i) => ({
+        coach: i === 0 ? event.p1 : event.p2,
+        mons: team.map(mon => {
+            const species = Dex.mod('gen4').species.get(mon.species);
+            if (!species.exists) throw new Error('Unknown species');
+            return {species: toID(species.baseSpecies), dead: mon.dead, kills: mon.kills,
+                dealt: mon.dealt, taken: mon.taken};
+        }),
+    }));
+    const payload = JSON.stringify({matchId: event.matchId, battleId: event.battleId, format: event.format,
+        winner: event.winner, type: event.type, practice: false, exact: true,
+        turn: m.turn, seconds: m.seconds, sides});
+    pgStatsQueue.set(event.battleId, {payload, confirmed: false, sending: false});
+    return true;
+}
+async function pgSendStats(id: string) {
+    const item = pgStatsQueue.get(id);
+    if (!item?.confirmed || item.sending) return false;
+    item.sending = true;
+    try {
+        const fields = JSON.parse(item.payload);
+        const res = await pgRoomAPI('draft_battle_stats', fields);
+        if (res.ok === true && res.season === SEASON && res.battleId === id && res.matchId === fields.matchId &&
+            typeof res.alreadyRecorded === 'boolean') {
+            pgStatsQueue.delete(id);
+            return true;
+        }
+    } catch {
+        // A retry sends identical counters. The API checks both tables first.
+    } finally {
+        item.sending = false;
+    }
+    console.warn('[Draft] Stats unconfirmed', id);
+    return false;
+}
+const pgStatsRetryCommands: Chat.ChatCommands = {
+    async pgdraftstatsretry(target, room, user) {
+        this.checkCan('lockdown');
+        const id = target.trim();
+        if (!id) {
+            const ids = Array.from(pgStatsQueue).filter(([,v]) => v.confirmed).map(([key]) => key);
+            return this.sendReply('Pending stats this session · ' + (ids.join(', ') || 'none'));
+        }
+        if (!pgStatsQueue.get(id)?.confirmed) return this.errorReply('No confirmed battle awaiting stats.');
+        this.sendReply(await pgSendStats(id) ? 'Stats verified.' : 'Stats still unconfirmed. Review the database.');
+    },
+};
+Object.assign(commands,pgStatsRetryCommands);
+
+
+
