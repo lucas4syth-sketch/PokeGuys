@@ -551,9 +551,3 @@ export const Formats: import('../sim/dex-formats').FormatList = [
         ],
     },
 ];
-
-10:30:11 PM	Notice	Execution started
-9:30:16 PM	Info	OG simulation passed | 30 regular + 7 playoffs | Six placements | Duplicate results ignored
-9:30:17 PM	Info	OG PASS | Season 1 | REGISTRATION | 6 coaches | Auction records unchanged
-10:30:14 PM	Notice	Execution completed
-
